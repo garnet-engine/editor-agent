@@ -1,0 +1,27 @@
+name: garnet-editor-agent
+version: 0.1.0
+description: A project-aware Agent Client Protocol sidebar for Garnet Workshop
+crystal: ">= 1.19.1"
+license: MIT
+
+dependencies:
+  acp:
+    github: Qard/acp
+    commit: 90a848ac41aba236077924b6296e453eddec5df5
+  garnet-scene-data:
+    github: garnet-engine/scene-data
+    branch: main
+  garnet-code-editor:
+    github: garnet-engine/code-editor
+    branch: main
+  garnet-ui:
+    github: garnet-engine/ui
+    branch: main
+
+development_dependencies:
+  garnet-text-harfbuzz:
+    github: garnet-engine/text-harfbuzz
+    branch: main
+  harfbuzz:
+    github: garnet-engine/harfbuzz.cr
+    branch: main

@@ -1,2 +1,109 @@
-# editor-agent
-A project-aware ACP sidebar for the Garnet editor, with reviewed edits, Bash and Workshop tools.
+# Garnet Workshop agent
+
+An optional [Agent Client Protocol](https://agentclientprotocol.com/) client for
+Workshop. **Agent** in the toolbar or **Cmd/Ctrl + Shift + A** opens a resizable
+column beside the current mode. Switch between Scenes, Assets, Animation, Code,
+Profiler and project modes without losing the chat, draft or pending review.
+Hiding the column keeps the conversation running. A new approval brings it back.
+
+## Start a conversation
+
+1. Use a Garnet checkout with the `editor-agent` submodule. The CLI includes it
+   in generated and custom editors. Set `GARNET_EDITOR_AGENT=0` to opt out.
+   A profile that explicitly lists plugins must include `garnet.agent`.
+2. Install and sign in to a trusted local ACP adapter. Workshop looks for
+   `agy`, `codex-acp` and `claude-agent-acp` on the absolute entries of PATH.
+   It does not install packages. Pick the adapter in **Settings**.
+3. Run `garnet edit`. Click **Agent**, optionally attach a file, selection or
+   diagnostics, enter a question and choose **Send**. For example, select a
+   boat and ask “Which system updates the selected boat during Preview?”
+4. Use **Stop** to cancel the active prompt, pending approvals and running
+   tools. **New chat** clears the conversation and returns to Plan. Switching
+   permission modes also opens a fresh session. **Attach → Plan** can carry the
+   last Plan reply into Build or YOLO.
+
+A custom adapter can be configured in the environment that launches Workshop.
+Supply an absolute executable path and a JSON array of arguments. For example,
+when the adapter supports a `--stdio` flag, run the following from your project.
+
+```sh
+export GARNET_ACP_COMMAND=/absolute/path/to/your-adapter
+export GARNET_ACP_ARGS='["--stdio"]'
+garnet edit
+```
+
+`GARNET_ACP_AUTH` optionally names the adapter's ACP authentication method.
+Avoid putting credentials in command-line arguments. Only configure trusted
+adapters. A provider may send source and tool results to a remote service.
+Opening the sidebar starts no adapter. Each conversation launches one on the
+first prompt, then reuses its ACP session until stopped, disconnected or reset.
+
+## Permissions
+
+| Mode | Workshop behavior |
+| --- | --- |
+| Plan | Default. Exposes read-only tools and denies native permission requests. Requires an advertised read-only agent mode before sending a prompt. |
+| Build | Adds file and document edits, real Bash and ACP terminals. Review proposed changes, commands and provider requests before they run. |
+| YOLO | Requires explicit confirmation. The sidebar keeps a warning visible. Allows the same tools automatically, with no saved grants. |
+
+In Build, **Allow once** covers one operation. **Allow this session** lasts
+until the connection ends. **Always allow** applies to that project and
+adapter on subsequent connections. **Deny** rejects the operation. The review
+shows the scope. File grants cover the named file and destination (disk or
+draft), document grants cover the indicated document, and command grants
+require the same executable, arguments, working directory and supplied
+environment. An opaque adapter request permits a one-time decision only.
+Workshop selects only the adapter's one-time approval option. A provider
+offering only permanent approval gets no grant.
+
+Use **Settings → Forget approvals** to revoke saved and session approvals for
+the selected adapter and project. Durable grants are empty, hashed marker
+files in the user's configuration directory under `garnet/agent/grants`.
+A directory inside the project is ineligible. Plan ignores all grants.
+
+**Security boundary.** [ACP permission requests](https://agentclientprotocol.com/protocol/v1/security)
+cannot constrain a third-party process that acts independently. Use trusted
+projects and adapters with suitable provider-side policies. Real Bash and ACP
+terminals start in the project and run as your OS user. They can read or
+change files outside the project, access the network and run other programs.
+Commands see saved files. Their environment excludes most inherited variables,
+but this is not a sandbox. Even an identical command can behave differently
+after a script or dependency changes. Use one-time grants for those commands.
+
+## Project and Workshop tools
+
+- `list_files`, `search_files`, `read_file` and `get_diagnostics` include live
+  code context. Search uses the editor job pool and immutable snapshots of
+  drafts. File access is limited to ordinary project files, excluding hidden
+  paths and symlinks. Text must be UTF-8 and at most 1 MiB. Attachments are
+  explicit snapshots of up to 64 KiB. Scans visit up to 8,000 entries and
+  return at most 150 matches. Narrow searches by path or glob for large trees.
+- The agent can inspect scene state, nodes, schemas, Preview, assets,
+  documents and the current profiling summary. A separate loopback MCP
+  endpoint uses a fresh in-memory credential. HTTP-capable agents use it
+  directly. For other agents the editor executable relays stdio messages.
+  The general Workshop command runner and unrestricted MCP token are excluded.
+- `write_file`, `edit_file` and ACP writes check the file and draft revision
+  again after review. Changes to open files are single undoable edits. Use
+  **Save** in Code to publish a draft. Closed files are written atomically to
+  disk. ACP diff notifications are informational and never replayed as writes.
+- `apply_operations` and `apply_document_operations` require the current
+  revision and use Workshop history. `bash` and ACP terminals use a shared
+  execution boundary, a two-minute deadline and bounded output. On Windows
+  install Git for Windows to provide Bash.
+
+## Development
+
+The [Crystal ACP client](https://github.com/Qard/acp) is pinned in
+[shard.yml](shard.yml). The sidebar is an editor workbench plugin. The
+standalone code editor and games need no ACP dependency.
+
+```sh
+shards install
+CRYSTAL_PATH="src:$(crystal env CRYSTAL_PATH)" crystal spec -Dpreview_mt -Dexecution_context
+ameba
+```
+
+In a Garnet workspace use `scripts/check-composition editor-agent`. The
+specs run a local test adapter over pipes and HTTP, exercise the UI through
+Workshop's router, and require no account or model inference.

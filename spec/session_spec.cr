@@ -1,0 +1,142 @@
+require "./spec_helper"
+require "./fixtures/workshop"
+require "../src/garnet-editor-agent/session"
+
+private alias A = Garnet::Editor::Agent
+
+module SessionFixture
+  def self.profile(kind = "regular")
+    A::Adapter.new("Test", Process.executable_path || raise("no test executable"), ["--garnet-agent-fixture", kind])
+  end
+
+  def self.pump(session : A::Session, &condition : -> Bool)
+    deadline = Time.instant + 8.seconds
+    until condition.call
+      session.poll
+      raise "Session timed out: #{session.status}" if Time.instant > deadline
+      sleep 2.milliseconds
+    end
+  end
+end
+
+describe A::Session do
+  it "selects Plan when the adapter advertises only configuration options" do
+    WorkshopFixture.open do |editor, _|
+      session = A::Session.new(editor, SessionFixture.profile("config"), A::Mode::Plan)
+      session.submit("check")
+      SessionFixture.pump(session) { !session.busy? }
+      session.error.should be_nil
+      session.reply.should eq("Reply plan/1: bash=false")
+    ensure
+      session.try &.close
+    end
+  end
+
+  it "also serves the restricted Workshop tools through ACP's stdio fallback" do
+    WorkshopFixture.open do |editor, _|
+      session = A::Session.new(editor, SessionFixture.profile("stdio"), A::Mode::Plan)
+      session.submit("first")
+      SessionFixture.pump(session) { !session.busy? }
+      session.error.should be_nil
+      session.reply.should eq("Reply plan/1: bash=false")
+    ensure
+      session.try &.close
+    end
+  end
+
+  it "times out a silent adapter and remains safe to close twice" do
+    WorkshopFixture.open do |editor, _|
+      session = A::Session.new(editor, SessionFixture.profile("silent"), A::Mode::Plan, timeout: 100.milliseconds)
+      session.submit("no answer")
+      SessionFixture.pump(session) { !session.busy? }
+      session.closed?.should be_true
+      session.error.should_not be_nil
+      session.close
+      session.close
+    end
+  end
+
+  it "stops when an adapter switches out of the selected mode" do
+    WorkshopFixture.open do |editor, _|
+      session = A::Session.new(editor, SessionFixture.profile, A::Mode::Plan)
+      session.submit("drift")
+      SessionFixture.pump(session) { !session.busy? }
+      session.error.to_s.should contain("permission mode")
+      session.closed?.should be_true
+      session.reply.should be_empty
+    ensure
+      session.try &.close
+    end
+  end
+
+  it "negotiates Plan and serves filtered HTTP tools over a persistent connection" do
+    WorkshopFixture.open do |editor, root|
+      session = A::Session.new(editor, SessionFixture.profile, A::Mode::Plan)
+      begin
+        session.submit("first", A::Attachment.new("pilot.cr", "unsaved"))
+        SessionFixture.pump(session) { !session.busy? }
+        session.error.should be_nil
+        session.reply.should eq("Reply plan/1: bash=false unsaved")
+        session.submit("second")
+        SessionFixture.pump(session) { !session.busy? }
+        session.reply.should eq("Reply plan/2: bash=false")
+        File.read(File.join(root, "pilot.cr")).should eq("wave\n")
+      ensure
+        session.close
+      end
+    end
+  end
+
+  it "applies a reviewed HTTP edit to an unsaved buffer and ignores diff notifications as writes" do
+    WorkshopFixture.open do |editor, root|
+      path = File.join(root, "pilot.cr")
+      draft = editor.code_pane.open_file(path).as(Garnet::CodeEditor::CodeBuffer)
+      draft.insert("unsaved ")
+      session = A::Session.new(editor, SessionFixture.profile, A::Mode::Build)
+      begin
+        session.submit("edit")
+        SessionFixture.pump(session) { !session.permissions.pending.nil? || !session.busy? }
+        session.error.should be_nil
+        session.permissions.pending.try(&.detail).should eq("pilot.cr\n@@ line 1 @@\n-unsaved wave\n+unsaved swell\n")
+        draft.text.should eq("unsaved wave\n")
+        session.permissions.resolve(:once)
+        SessionFixture.pump(session) { !session.busy? }
+        session.error.should be_nil
+        draft.text.should eq("unsaved swell\n")
+        File.read(path).should eq("wave\n")
+        draft.undo.should be_true
+        draft.text.should eq("unsaved wave\n")
+      ensure
+        session.close
+      end
+    end
+  end
+
+  it "cancels the adapter's outstanding approval and notifies the session without blocking the UI" do
+    WorkshopFixture.open do |editor, root|
+      session = A::Session.new(editor, SessionFixture.profile, A::Mode::Build)
+      session.submit("cancel")
+      SessionFixture.pump(session) { !session.permissions.pending.nil? || !session.busy? }
+      session.permissions.pending.should_not be_nil
+      session.cancel
+      SessionFixture.pump(session) { File.exists?(File.join(root, "cancelled")) && File.exists?(File.join(root, "outcome")) }
+      File.read(File.join(root, "outcome")).should eq("cancelled")
+      session.busy?.should be_false
+      session.permissions.pending.should be_nil
+    ensure
+      session.try &.close
+    end
+  end
+
+  it "does not send Plan prompts to an adapter without a read-only mode" do
+    WorkshopFixture.open do |editor, _|
+      session = A::Session.new(editor, SessionFixture.profile("unsafe"), A::Mode::Plan)
+      session.submit("must not run")
+      SessionFixture.pump(session) { !session.busy? }
+      session.reply.should be_empty
+      session.error.to_s.should contain("Plan")
+    ensure
+      session.try &.close
+    end
+  end
+end
