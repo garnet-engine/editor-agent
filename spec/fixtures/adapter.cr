@@ -1,0 +1,145 @@
+require "json"
+require "http/client"
+
+# Run the spec binary as a separate stdio agent. Using literal JSON here
+# makes the test independent of the client's serialization and defaults.
+module AdapterFixture
+  def self.reply(id, result) : Nil
+    puts({jsonrpc: "2.0", id: id, result: result}.to_json)
+    STDOUT.flush
+  end
+
+  def self.send_update(update) : Nil
+    puts({jsonrpc: "2.0", method: "session/update", params: {sessionId: "first", update: update}}.to_json)
+    STDOUT.flush
+  end
+
+  def self.mcp(server : JSON::Any, method : String, params)
+    return via_stdio(server, method, params) if server["command"]?
+    headers = HTTP::Headers{"Content-Type" => "application/json"}
+    server["headers"].as_a.each { |header| headers[header["name"].as_s] = header["value"].as_s }
+    response = HTTP::Client.post(server["url"].as_s, headers: headers,
+      body: {jsonrpc: "2.0", id: 1, method: method, params: params}.to_json)
+    JSON.parse(response.body)["result"]
+  end
+
+  def self.via_stdio(server, method, params)
+    agent_env = server["env"].as_a.to_h { |var| {var["name"].as_s, var["value"].as_s} }
+    child = Process.new(server["command"].as_s, server["args"].as_a.map(&.as_s), env: agent_env,
+      input: :pipe, output: :pipe)
+    child.input.puts({jsonrpc: "2.0", id: 1, method: method, params: params}.to_json)
+    child.input.flush
+    JSON.parse(child.output.gets || raise("no response from bridge"))["result"]
+  ensure
+    if child
+      # The relay reads until EOF. Recent Crystal versions wait for
+      # process exit before closing pipes, so signal EOF explicitly.
+      child.input.close
+      child.wait
+    end
+  end
+
+  def self.respond(server, question, mode, count, blocks)
+    if question == "stream"
+      send_update({sessionUpdate: "tool_call", toolCallId: "one", title: "Read pilot.cr", status: "in_progress"})
+      return "海" * 24000
+    end
+    if question == "drift"
+      send_update({sessionUpdate: "current_mode_update", currentModeId: "unsafe"})
+      return "should be ignored"
+    end
+    if question == "edit"
+      answer = mcp(server, "tools/call", {name: "edit_file", arguments: {path: "pilot.cr", old_text: "wave", new_text: "swell"}})
+      answer["content"][0]["text"].as_s
+    else
+      names = mcp(server, "tools/list", {} of String => String)["tools"].as_a.map(&.["name"].as_s)
+      message = "#{mode}/#{count}: bash=#{names.includes?("bash")}"
+      if resource = blocks.find { |block| block["type"] == "resource" }
+        message += " #{resource["resource"]["text"]}"
+      end
+      message
+    end
+  end
+
+  def self.open_session(msg, kind, id, mode)
+    server = msg["params"]["mcpServers"][0]
+    mcp(server, "initialize", {protocolVersion: "2025-06-18"})
+    if kind == "config"
+      reply(id, {sessionId: "first", configOptions: [mode_choice(mode)]})
+      return server
+    end
+    modes = [{id: "default", name: "Default"}]
+    modes << {id: "plan", name: "Plan"} unless kind == "unsafe"
+    reply(id, {sessionId: "first", modes: {currentModeId: mode, availableModes: modes}})
+    server
+  end
+
+  def self.mode_choice(mode)
+    {id: "permission", name: "Mode", category: "mode", type: "select", currentValue: mode, options: [{name: "Plan", value: "plan"}, {name: "Default", value: "default"}]}
+  end
+
+  def self.handshake(id, kind)
+    return if kind == "silent"
+    reply(id, {protocolVersion: 1, agentCapabilities: {promptCapabilities: {embeddedContext: true}, mcpCapabilities: {http: kind != "stdio"}}})
+  end
+
+  def self.run(kind : String)
+    tools = nil
+    mode = "default"
+    count = 0
+    pending = nil
+    while line = STDIN.gets
+      msg = JSON.parse(line)
+      id = msg["id"]?
+      if pending && id == "approval"
+        File.write("outcome", msg["result"]["outcome"]["outcome"].as_s)
+        reply(pending, {stopReason: "cancelled"})
+        pending = nil
+        next
+      end
+      case msg["method"]?.try(&.as_s?)
+      when "initialize"
+        handshake(id, kind)
+      when "session/new"
+        tools = open_session(msg, kind, id, mode)
+      when "session/set_mode"
+        mode = msg["params"]["modeId"].as_s
+        reply(id, {} of String => String)
+      when "session/set_config_option"
+        mode = msg["params"]["value"].as_s
+        reply(id, {configOptions: [mode_choice(mode)]})
+      when "session/prompt"
+        count += 1
+        blocks = msg["params"]["prompt"].as_a
+        question = blocks.last["text"].as_s
+        server = tools || raise "no server"
+        if question == "cancel"
+          pending = id
+          puts({jsonrpc: "2.0", id: "approval", method: "session/request_permission",
+                params: {sessionId: "first", toolCall: {toolCallId: "cmd", title: "Execute", kind: "execute", rawInput: {command: "echo 1"}},
+                         options: [{kind: "allow_once", optionId: "allow", name: "Yes"}]}}.to_json)
+          STDOUT.flush
+          next
+        end
+        message = respond(server, question, mode, count, blocks)
+        send_update({sessionUpdate: "agent_message_chunk", content: {type: "text", text: "Reply "}})
+        send_update({sessionUpdate: "tool_call_update", toolCallId: "one", status: "completed",
+                     content: [{type: "diff", path: "pilot.cr", oldText: "wave", newText: "ignored"}]})
+        send_update({sessionUpdate: "agent_message_chunk", content: {type: "text", text: message}})
+        reply(id, {stopReason: "end_turn"})
+      when "session/cancel"
+        File.write("cancelled", "yes")
+      end
+    end
+  end
+end
+
+if ARGV.first? == "--garnet-agent-fixture"
+  begin
+    AdapterFixture.run(ARGV[1]? || "regular")
+    Process.exit(0)
+  rescue ex
+    STDERR.puts ex
+    Process.exit(1)
+  end
+end

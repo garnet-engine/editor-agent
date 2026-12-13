@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      LIBRARY_PATH: /opt/homebrew/lib
+      PKG_CONFIG_PATH: /opt/homebrew/opt/openssl@3/lib/pkgconfig:/opt/homebrew/lib/pkgconfig
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: crystal-lang/install-crystal@47f17b5ecff0cc09e96fa95f5220311329bf4bc8 # v1.10.0
+        with:
+          crystal: 1.19.1
+
+      - name: Install system dependencies
+        run: brew install fribidi harfbuzz libunibreak tree-sitter
+
+      - name: Configure access to private garnet-engine shards
+        env:
+          GARNET_SHARDS_TOKEN: ${{ secrets.GARNET_SHARDS_TOKEN }}
+        run: |
+          if [ -n "${GARNET_SHARDS_TOKEN:-}" ]; then
+            git config --global url."https://x-access-token:${GARNET_SHARDS_TOKEN}@github.com/garnet-engine/".insteadOf "https://github.com/garnet-engine/"
+          fi
+
+      - name: Install shards
+        run: shards install
+
+      - name: Run specs
+        run: CRYSTAL_PATH="$(crystal env CRYSTAL_PATH):src" crystal spec -Dpreview_mt -Dexecution_context
+
+  windows:
+    # vcpkg is preinstalled on the runner; its binary cache is kept between runs.
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\vcpkg-cache
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: crystal-lang/install-crystal@47f17b5ecff0cc09e96fa95f5220311329bf4bc8 # v1.10.0
+        with:
+          crystal: 1.19.1
+
+      - name: Configure access to private garnet-engine shards
+        env:
+          GARNET_SHARDS_TOKEN: ${{ secrets.GARNET_SHARDS_TOKEN }}
+        run: |
+          if [ -n "${GARNET_SHARDS_TOKEN:-}" ]; then
+            git config --global url."https://x-access-token:${GARNET_SHARDS_TOKEN}@github.com/garnet-engine/".insteadOf "https://github.com/garnet-engine/"
+          fi
+
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+
+      - name: Install make
+        run: choco install make --no-progress -y
+
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: vcpkg-cache
+          key: vcpkg-x64-windows-harfbuzz-core-fribidi-libunibreak-tree-sitter-${{ github.run_id }}
+          restore-keys: vcpkg-x64-windows-harfbuzz-core-fribidi-libunibreak-tree-sitter-
+
+      - name: Install harfbuzz, fribidi, libunibreak, tree-sitter with vcpkg
+        run: |
+          mkdir -p vcpkg-cache
+          vcpkg_root="$(cygpath -u "$VCPKG_INSTALLATION_ROOT")"
+          "$vcpkg_root/vcpkg" install "harfbuzz[core]" fribidi libunibreak tree-sitter --triplet x64-windows
+          installed="$vcpkg_root/installed/x64-windows"
+          echo "CRYSTAL_LIBRARY_PATH=$(crystal env CRYSTAL_LIBRARY_PATH);$(cygpath -w "$installed/lib")" >> "$GITHUB_ENV"
+          cygpath -w "$installed/bin" >> "$GITHUB_PATH"
+
+      - name: Install shards
+        run: shards install
+
+      - name: Run specs
+        run: CRYSTAL_PATH="src;$(crystal env CRYSTAL_PATH)" crystal spec -Dpreview_mt -Dexecution_context
