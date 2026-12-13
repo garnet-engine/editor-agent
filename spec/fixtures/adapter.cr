@@ -31,10 +31,19 @@ module AdapterFixture
     child.input.flush
     JSON.parse(child.output.gets || raise("no response from bridge"))["result"]
   ensure
-    child.try &.wait
+    if child
+      # The relay reads until EOF. Recent Crystal versions wait for
+      # process exit before closing pipes, so signal EOF explicitly.
+      child.input.close
+      child.wait
+    end
   end
 
   def self.respond(server, question, mode, count, blocks)
+    if question == "stream"
+      send_update({sessionUpdate: "tool_call", toolCallId: "one", title: "Read pilot.cr", status: "in_progress"})
+      return "海" * 24000
+    end
     if question == "drift"
       send_update({sessionUpdate: "current_mode_update", currentModeId: "unsafe"})
       return "should be ignored"

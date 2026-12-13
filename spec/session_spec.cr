@@ -20,6 +20,21 @@ module SessionFixture
 end
 
 describe A::Session do
+  it "updates tool status by ID and keeps a large streamed response valid and attachable" do
+    WorkshopFixture.open do |editor, _|
+      session = A::Session.new(editor, SessionFixture.profile, A::Mode::Plan)
+      session.submit("stream")
+      SessionFixture.pump(session) { !session.busy? }
+      session.error.should be_nil
+      session.events.should eq(["Read pilot.cr · completed"])
+      session.reply.bytesize.should be <= A::Session::MAX_REPLY
+      session.reply.valid_encoding?.should be_true
+      session.reply.should end_with("[Response truncated]")
+    ensure
+      session.try &.close
+    end
+  end
+
   it "selects Plan when the adapter advertises only configuration options" do
     WorkshopFixture.open do |editor, _|
       session = A::Session.new(editor, SessionFixture.profile("config"), A::Mode::Plan)

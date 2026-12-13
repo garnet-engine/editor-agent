@@ -22,6 +22,10 @@ module Garnet::Editor::Agent
     @font : Garnet::Text::FontFamily
     @root : String
     @chat : Entity?
+    @live : Entity?
+    @composer : Entity?
+    @dispatching = false
+    @focus_prompt = false
     @attachment : Attachment?
     @last_plan : String?
     @notice : String?
@@ -51,6 +55,11 @@ module Garnet::Editor::Agent
       render
     end
 
+    def toggle : Nil
+      @workspace.show_sidebar(!@workspace.sidebar_open?)
+      @composer.try { |field| field << U::RequestFocus.new } if @workspace.sidebar_open?
+    end
+
     def poll : Nil
       session = @session || return
       session.poll
@@ -63,7 +72,7 @@ module Garnet::Editor::Agent
         if @working != session.busy? || !session.busy?
           render
         elsif request == 0 && Time.instant - @drawn > 80.milliseconds && @workspace.sidebar_open?
-          @chat.try { |view| render_transcript(view) }
+          @chat.try { |view| update_reply(view, session) }
         end
       end
     end
@@ -118,14 +127,22 @@ module Garnet::Editor::Agent
     private def attach(name : String, text : String) : Nil
       raise ArgumentError.new("Select less than 64 KiB of text.") if text.bytesize > 65536
       @attachment = Attachment.new(name, text)
+      @focus_prompt = true
     end
 
     private def dispatch(&) : Nil
+      if @dispatching
+        yield
+        return
+      end
+      @dispatching = true
       @notice = nil
       begin
         yield
       rescue ex
         @notice = ex.message || "Agent action failed"
+      ensure
+        @dispatching = false
       end
       render
     end
@@ -170,6 +187,8 @@ module Garnet::Editor::Agent
     private def render : Nil
       @entity.children.to_a.each &.kill!
       @chat = nil
+      @live = nil
+      @composer = nil
       session = @session
       @request = session.try(&.permissions.request_id) || 0_u64
       @seen = session.try(&.revision) || 0_u64
@@ -274,7 +293,11 @@ module Garnet::Editor::Agent
           attach_buttons << button("last-plan", "Plan", variant: :quiet) { attach("Last plan", plan) }
         end
         @entity << attach_buttons
-        @entity << composer
+        @composer = field = composer
+        field << U::FocusId.new("agent:prompt")
+        field << U::RequestFocus.new if @focus_prompt
+        @focus_prompt = false
+        @entity << field
         actions = row
         actions << label("#{@adapter.try(&.label).to_s[0, 24]} · #{@session.try(&.status) || "Ready"}", :muted, 12_f32, grow: true)
         actions << button("send", "Send", variant: :primary) { submit }
@@ -314,6 +337,24 @@ module Garnet::Editor::Agent
         view << paragraph(message.reply) unless message.reply.empty?
       end
       view << user_message(prompt, @sent)
+      @live = live = section
+      view << live
+      render_reply(live, session)
+    end
+
+    # Keep already-shaped messages and their layout caches while streaming.
+    private def update_reply(view : Entity, session : Session) : Nil
+      live = @live || return
+      position = view[U::Scroll].position
+      follow = position.offset + 12_f32 >= (@workspace.view.frame.try(&.scroll_limit(view)) || 0_f32)
+      live.children.to_a.each &.kill!
+      render_reply(live, session)
+      @seen = session.revision
+      @drawn = Time.instant
+      position.offset = 1_000_000_f32 if follow
+    end
+
+    private def render_reply(view : Entity, session : Session) : Nil
       session.events.last(6).each { |event| view << paragraph(event, :muted, size: 12_f32) }
       unless session.reply.empty?
         view << paragraph(session.reply, id: "reply", size: 14_f32)

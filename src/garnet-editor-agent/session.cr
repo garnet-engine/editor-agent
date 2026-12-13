@@ -9,13 +9,15 @@ module Garnet::Editor::Agent
   class Session
     alias P = ACP::Protocol
     MAX_REPLY = 65536
+    private TRUNCATED = "\n[Response truncated]"
 
     getter permissions : Permissions
     getter mode : Mode
     getter status = "Ready"
     getter error : String?
-    getter reply = ""
-    getter events = [] of String
+    @text = IO::Memory.new
+    @reply : String?
+    @events = {} of String => Tuple(String, String)
     getter? busy = false
     getter? closed = false
     getter? workshop = false
@@ -29,6 +31,14 @@ module Garnet::Editor::Agent
     @provider_mode : String?
     @embedded = false
     @truncated = false
+
+    def reply : String
+      @reply ||= @text.to_s
+    end
+
+    def events : Array(String)
+      @events.values.map { |name, status| "#{name} · #{status.gsub('_', ' ')}" }
+    end
 
     def initialize(workspace : Workspace, @adapter : Adapter, @mode : Mode, @timeout : Time::Span = 20.seconds)
       root = workspace.mode_context.project_root || raise ArgumentError.new("Open a project to start an agent")
@@ -52,7 +62,8 @@ module Garnet::Editor::Agent
     private def start(prompt : String?, attachment : Attachment?) : Nil
       raise ArgumentError.new("Start a new conversation") if @closed
       raise ArgumentError.new("Already running") if @busy
-      @reply = ""
+      @text.clear
+      @reply = nil
       @truncated = false
       @events.clear
       @busy = true
@@ -156,13 +167,21 @@ module Garnet::Editor::Agent
 
     private def append(chunk : String) : Nil
       return if @truncated
-      remaining = MAX_REPLY - @reply.bytesize
+      @reply = nil
+      remaining = MAX_REPLY - TRUNCATED.bytesize - @text.size
       if chunk.bytesize > remaining
-        @reply += chunk.byte_slice(0, remaining).scrub("") + "\n[Response truncated]"
+        @text << chunk.byte_slice(0, remaining).scrub("") << TRUNCATED
         @truncated = true
       else
-        @reply += chunk
+        @text << chunk
       end
+    end
+
+    private def event(key : String, title : String?, status : String?) : Nil
+      previous = @events[key]?
+      name = title || previous.try(&.first) || return
+      @events.shift if @events.size >= 24 && !previous
+      @events[key] = {name[0, 240], status || previous.try(&.last) || "running"}
     end
 
     private def display(data : P::SessionUpdateData) : Nil
@@ -170,14 +189,12 @@ module Garnet::Editor::Agent
       when "agent_message_chunk"
         data.content.try(&.text).try { |chunk| append(chunk) }
       when "tool_call", "tool_call_update"
-        if name = data.title || data.name || data.kind
-          @events.shift if @events.size >= 24
-          @events << "#{name[0, 120]} · #{data.status || "running"}"
-        end
+        id = data.tool_call_id || return
+        event("tool/#{id}", data.title || data.name || data.kind, data.status)
       when "plan"
-        data.entries.try &.each do |entry|
-          @events.shift if @events.size >= 24
-          @events << "#{entry.status} · #{entry.content[0, 240]}"
+        @events.reject! { |key, _| key.starts_with?("plan/") }
+        data.entries.try &.each_with_index do |entry, index|
+          event("plan/#{index}", entry.content, entry.status)
         end
       else
         return

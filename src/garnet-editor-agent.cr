@@ -8,7 +8,7 @@ class Garnet::Editor::Agent::Plugin < Garnet::Editor::WorkbenchPlugin
     sidebar = Garnet::Editor::Agent::Sidebar.new(workspace, context)
     workspace.install_sidebar(sidebar.entity, poll: -> { sidebar.poll }, close: -> { sidebar.close })
     context.commands.register("workspace.agent", "Toggle Agent", category: "View", keys: ["mod+shift+a"]) do
-      workspace.show_sidebar(!workspace.sidebar_open?)
+      sidebar.toggle
     end
     context.commands.register("workspace.agent_selection", "Attach Code Selection", category: "Agent") { sidebar.attach_selection }
     context.commands.register("workspace.agent_file", "Attach Current File", category: "Agent") { sidebar.attach_file }

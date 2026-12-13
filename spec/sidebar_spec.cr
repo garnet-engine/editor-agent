@@ -32,6 +32,11 @@ private class SidebarDriver
     node("prompt")[UI::Editable].field.buffer
   end
 
+  def focused
+    @router.present(frame)
+    @router.focused_id
+  end
+
   def wait(name : String)
     deadline = Time.instant + 8.seconds
     loop do
@@ -58,6 +63,18 @@ ensure
 end
 
 describe Garnet::Editor::Agent::Sidebar do
+  it "focuses the composer on explicit open or attachment, without submitting the draft" do
+    sidebar do |driver, root|
+      driver.focused.should eq("agent:prompt")
+      driver.prompt.replace_all("still editing")
+      driver.editor.code_pane.open_file(File.join(root, "pilot.cr"))
+      driver.click("file")
+      driver.focused.should eq("agent:prompt")
+      driver.prompt.text.should eq("still editing")
+      driver.frame.find(test_id: "agent:reply").should be_empty
+    end
+  end
+
   it "attaches the current unsaved file explicitly and transfers a plan only on request" do
     sidebar do |driver, root|
       buf = driver.editor.code_pane.open_file(File.join(root, "pilot.cr")).as(Garnet::CodeEditor::CodeBuffer)
