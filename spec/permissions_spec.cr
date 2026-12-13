@@ -11,6 +11,19 @@ ensure
   FileUtils.rm_rf(root) if root
 end
 
+describe A::ProjectPaths do
+  it "distinguishes a project from siblings using Windows and POSIX path components" do
+    project = Path.windows("C:\\port\\game")
+    file = Path.windows("C:/port/game\\src/pilot.cr")
+    A::ProjectPaths.relative?(file, project).try(&.to_posix.to_s).should eq("src/pilot.cr")
+    A::ProjectPaths.relative?(project, project).try(&.to_s).should eq(".")
+    A::ProjectPaths.relative?(Path.windows("C:\\port\\game-2\\pilot.cr"), project).should be_nil
+    A::ProjectPaths.relative?(Path.windows("D:\\port\\game\\pilot.cr"), project).should be_nil
+    A::ProjectPaths.relative?(Path.posix("/port/game/pilot.cr"), Path.posix("/port/game")).try(&.to_s).should eq("pilot.cr")
+    A::ProjectPaths.relative?(Path.posix("/port/Game/pilot.cr"), Path.posix("/port/game")).should be_nil
+  end
+end
+
 describe A::Permissions do
   it "keeps durable approval markers outside the project and separate per adapter" do
     grant_dir do |dir|
@@ -24,10 +37,11 @@ describe A::Permissions do
         ENV["XDG_CONFIG_HOME"] = "config"
         fallback = A::Permissions.directory(project, "one") || fail("no user config directory")
         Path[fallback].absolute?.should be_true
-        ENV["XDG_CONFIG_HOME"] = project
+        nested = File.join(project, "nested")
+        Dir.mkdir(nested)
+        ENV["XDG_CONFIG_HOME"] = nested
         outside = A::Permissions.directory(project, "one") || fail("no user config directory")
-        outside.should_not start_with(File.realpath(project) + File::SEPARATOR)
-        outside.should_not start_with(project + File::SEPARATOR)
+        outside.should eq(fallback)
       ensure
         ENV["XDG_CONFIG_HOME"] = original
       end

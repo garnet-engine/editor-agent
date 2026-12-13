@@ -42,16 +42,10 @@ module Garnet::Editor::Agent
     def path(input : String) : String
       raise ArgumentError.new("Invalid project path") if input.empty? || input.matches?(/[\x00-\x1f]/)
       raise ArgumentError.new("Parent paths are not allowed") if input.tr("\\", "/").split('/').includes?("..")
-      absolute = File.expand_path(input, @root)
-      relative = if absolute == @root || absolute == @project
-                   return @root
-                 elsif absolute.starts_with?(@root + File::SEPARATOR)
-                   Path[absolute].relative_to(@root)
-                 elsif absolute.starts_with?(@project + File::SEPARATOR)
-                   Path[absolute].relative_to(@project)
-                 else
-                   raise ArgumentError.new("Path outside the project")
-                 end
+      absolute = Path[input].expand(@root)
+      relative = ProjectPaths.relative?(absolute, Path[@root]) || ProjectPaths.relative?(absolute, Path[@project])
+      raise ArgumentError.new("Path outside the project") unless relative
+      return @root if relative.to_s == "."
       validated_path(relative)
     end
 

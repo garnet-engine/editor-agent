@@ -1,5 +1,6 @@
 require "digest/sha256"
 require "json"
+require "./project_paths"
 
 module Garnet::Editor::Agent
   enum Mode
@@ -58,7 +59,7 @@ module Garnet::Editor::Agent
           parent = File.dirname(parent)
         end
         real = File.realpath(parent)
-        next if real == project || real.starts_with?(project + File::SEPARATOR)
+        next if ProjectPaths.relative?(Path[real], Path[project])
         return path
       rescue File::Error
         next

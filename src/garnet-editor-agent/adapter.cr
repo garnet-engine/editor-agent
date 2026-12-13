@@ -16,7 +16,7 @@ module Garnet::Editor::Agent
         paths.each do |directory|
           exe = Process.find_executable(File.join(directory, name)) || next
           real = File.realpath(exe)
-          next if real.starts_with?(project + File::SEPARATOR)
+          next if ProjectPaths.relative?(Path[real], Path[project])
           args = name == "agy" ? %w[acp --stdio --disable-telemetry --sandbox --include-default-customizations=false] : [] of String
           adapters << new(label, exe, args) unless adapters.any? { |a| a.command == exe }
           break
