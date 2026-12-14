@@ -24,6 +24,7 @@ module Garnet::Editor::Agent
     @chat : Entity?
     @live : Entity?
     @composer : Entity?
+    @mode_menu : Entity?
     @dispatching = false
     @focus_prompt = false
     @attachment : Attachment?
@@ -56,6 +57,7 @@ module Garnet::Editor::Agent
     end
 
     def toggle : Nil
+      @mode_menu.try { |menu| menu << U::Shown.new(false) }
       @workspace.show_sidebar(!@workspace.sidebar_open?)
       @composer.try { |field| field << U::RequestFocus.new } if @workspace.sidebar_open?
     end
@@ -78,6 +80,7 @@ module Garnet::Editor::Agent
     end
 
     def close : Nil
+      clear_mode_menu
       @session.try &.close
       @session = nil
     end
@@ -186,6 +189,7 @@ module Garnet::Editor::Agent
     end
 
     private def render : Nil
+      clear_mode_menu
       @entity.children.to_a.each &.kill!
       @chat = nil
       @live = nil
@@ -257,19 +261,23 @@ module Garnet::Editor::Agent
       @entity << button("back", "Back") { @page = Page::Chat }
     end
 
+    # Dropdowns live on the workspace root, outside the clipped sidebar.
+    private def clear_mode_menu : Nil
+      @mode_menu.try &.kill!
+      @mode_menu = nil
+    end
+
+    private def select_mode(mode : Mode) : Nil
+      return if mode == @mode
+      dispatch do
+        @focus_prompt = true
+        mode.yolo? ? (@page = Page::Confirm) : reset(mode)
+      end
+    end
+
     private def render_chat : Nil
       if @working
         @entity << paragraph("#{@mode.label} · #{@adapter.try(&.label)} · #{@session.try(&.status)}", :primary)
-      else
-        choices = row
-        Mode.each do |mode|
-          choices << button(mode.to_s.downcase, mode.label, current: mode == @mode, grow: true) do
-            unless @mode == mode
-              mode.yolo? ? (@page = Page::Confirm) : reset(mode)
-            end
-          end
-        end
-        @entity << choices
       end
       if @mode.yolo?
         @entity << paragraph("YOLO · Real commands and writes run without approval.", :destructive, id: "warning")
@@ -299,6 +307,7 @@ module Garnet::Editor::Agent
         @focus_prompt = false
         @entity << field
         actions = row
+        actions << mode_selector
         actions << label("#{@adapter.try(&.label).to_s[0, 24]} · #{@session.try(&.status) || "Ready"}", :muted, 12_f32, grow: true)
         actions << button("send", "Send", variant: :primary) { submit }
         @entity << actions
