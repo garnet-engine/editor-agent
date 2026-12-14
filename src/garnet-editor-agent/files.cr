@@ -40,19 +40,37 @@ module Garnet::Editor::Agent
     # Work only in the project. Reject hidden metadata (including the
     # editor's full MCP credentials) and links even in an intermediate path.
     def path(input : String) : String
+      relative = project_path(input)
+      return @root if relative.to_s == "."
+      validated_path(relative)
+    end
+
+    # A selected profile is a link, never a general file-tool capability.
+    # The editor normally stores recordings in .garnet/profiles.
+    def attachment_path(input : String, open_profile : String?) : String
+      relative = project_path(input)
+      # Workshop can open a project through an alias. Compare both names
+      # relative to that project before validating each path component.
+      recording = open_profile && input.ends_with?(".gprof") && relative == project_path(open_profile)
+      full = validated_path(relative, recording: !!recording)
+      raise ArgumentError.new("The attached file no longer exists.") unless File.file?(full)
+      full
+    end
+
+    private def project_path(input : String) : Path
       raise ArgumentError.new("Invalid project path") if input.empty? || input.matches?(/[\x00-\x1f]/)
       raise ArgumentError.new("Parent paths are not allowed") if input.tr("\\", "/").split('/').includes?("..")
       absolute = Path[input].expand(@root)
       relative = ProjectPaths.relative?(absolute, Path[@root]) || ProjectPaths.relative?(absolute, Path[@project])
       raise ArgumentError.new("Path outside the project") unless relative
-      return @root if relative.to_s == "."
-      validated_path(relative)
+      relative
     end
 
-    private def validated_path(relative : Path) : String
+    private def validated_path(relative : Path, *, recording = false) : String
       current = @root
       relative.each_part do |part|
-        if part.starts_with?('.') || part.includes?(':') || part.ends_with?(' ') || part.ends_with?('.')
+        recording_dir = recording && current == @root && part == ".garnet"
+        if (part.starts_with?('.') && !recording_dir) || part.includes?(':') || part.ends_with?(' ') || part.ends_with?('.')
           raise ArgumentError.new("Hidden or invalid project path")
         end
         current = File.join(current, part)

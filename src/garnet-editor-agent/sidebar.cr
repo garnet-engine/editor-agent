@@ -28,6 +28,9 @@ module Garnet::Editor::Agent
     @dispatching = false
     @focus_prompt = false
     @attachment : Attachment?
+    @attachment_row : Entity?
+    @sources = {} of String => Array(AttachmentSource)
+    @rendered_mode : String?
     @last_plan : String?
     @notice : String?
     @history = Deque(Message).new
@@ -63,6 +66,7 @@ module Garnet::Editor::Agent
     end
 
     def poll : Nil
+      refresh_attachment_row if @rendered_mode != @workspace.mode
       session = @session || return
       session.poll
       request = session.permissions.request_id
@@ -85,52 +89,35 @@ module Garnet::Editor::Agent
       @session = nil
     end
 
-    def attach_selection : Nil
+    private def sources : Array(AttachmentSource)
+      id = @workspace.mode
+      @sources[id] ||= @workspace.plugins.mode(id).mode.attachment_sources
+    end
+
+    # Leave the draft, transcript position and pending approvals intact.
+    private def refresh_attachment_row : Nil
+      @rendered_mode = @workspace.mode
+      buttons = @attachment_row || return
+      render_attachment_buttons(buttons)
+      return unless @notice
+      @notice = nil
+      @chat.try { |view| render_transcript(view) }
+    end
+
+    def can_attach?(kind : AttachmentKind) : Bool
+      !!@adapter && @page.chat? && !@working && sources.any?(&.kind.==(kind))
+    end
+
+    def attach(kind : AttachmentKind) : Nil
+      return unless can_attach?(kind)
       @workspace.show_sidebar(true)
       dispatch do
-        text = @workspace.code_pane.active_buffer.try(&.selected_text).try(&.presence)
-        nodes = @workspace.selected_ids
-        if !nodes.empty? && (@workspace.mode != "code" || !text)
-          attach("Scene selection", nodes.to_json)
-        elsif text
-          attach("Selection · #{source_name}", text)
-        else
-          @notice = "Select some code or a scene node first."
-        end
+        set_attachment(sources.find!(&.kind.==(kind)).capture)
       end
     end
 
-    def attach_diagnostics : Nil
-      @workspace.show_sidebar(true)
-      dispatch do
-        items = @workspace.code_pane.editor.diagnostics
-        if items.empty?
-          @notice = "No diagnostics in the active code file."
-        else
-          attach("Diagnostics · #{source_name}", items.map { |diag| "#{diag.line + 1} · #{diag.severity} · #{diag.message}" }.join('\n'))
-        end
-      end
-    end
-
-    def attach_file : Nil
-      @workspace.show_sidebar(true)
-      dispatch do
-        pane = @workspace.code_pane
-        file = pane.active_path || raise ArgumentError.new("Open a text file in Code first.")
-        files = Files.new(@root, pane)
-        attach(files.relative(files.path(file)), files.read(file))
-      end
-    end
-
-    private def source_name : String
-      path = @workspace.code_pane.active_path || return "Untitled"
-      files = Files.new(@root)
-      files.relative(files.path(path))
-    end
-
-    private def attach(name : String, text : String) : Nil
-      raise ArgumentError.new("Select less than 64 KiB of text.") if text.bytesize > 65536
-      @attachment = Attachment.new(name, text)
+    private def set_attachment(snapshot : Attachment) : Nil
+      @attachment = Session.checked_attachment(snapshot, Files.new(@root), @workspace.profile_session_path)
       @focus_prompt = true
     end
 
@@ -178,10 +165,13 @@ module Garnet::Editor::Agent
       text = @input.buffer.text
       raise ArgumentError.new("Enter a message to send.") if text.blank?
       if (previous = @prompt) && (session = @session)
-        @history.shift if @history.size >= 12
-        @history << Message.new(previous, session.reply, @sent)
+        message = Message.new(previous, session.reply, @sent)
       end
       start_session.submit(text, @attachment)
+      if message
+        @history.shift if @history.size >= 12
+        @history << message
+      end
       @prompt = text
       @sent = @attachment.try(&.name)
       @attachment = nil
@@ -189,11 +179,13 @@ module Garnet::Editor::Agent
     end
 
     private def render : Nil
+      @rendered_mode = @workspace.mode
       clear_mode_menu
       @entity.children.to_a.each &.kill!
       @chat = nil
       @live = nil
       @composer = nil
+      @attachment_row = nil
       session = @session
       @request = session.try(&.permissions.request_id) || 0_u64
       @seen = session.try(&.revision) || 0_u64
@@ -292,15 +284,9 @@ module Garnet::Editor::Agent
         @entity << attachment
       end
       if @adapter && !@working
-        attach_buttons = row
-        attach_buttons << label("Attach", :muted, 12_f32, grow: true)
-        attach_buttons << button("file", "File", variant: :quiet) { attach_file }
-        attach_buttons << button("selection", "Selection", variant: :quiet) { attach_selection }
-        attach_buttons << button("diagnostics", "Diagnostics", variant: :quiet) { attach_diagnostics }
-        if !@mode.plan? && (plan = @last_plan)
-          attach_buttons << button("last-plan", "Plan", variant: :quiet) { attach("Last plan", plan) }
-        end
-        @entity << attach_buttons
+        @attachment_row = buttons = row
+        render_attachment_buttons(buttons)
+        @entity << buttons
         @composer = field = composer
         field << U::FocusId.new("agent:prompt")
         field << U::RequestFocus.new if @focus_prompt
@@ -311,6 +297,22 @@ module Garnet::Editor::Agent
         actions << label("#{@adapter.try(&.label).to_s[0, 24]} · #{@session.try(&.status) || "Ready"}", :muted, 12_f32, grow: true)
         actions << button("send", "Send", variant: :primary) { submit }
         @entity << actions
+      end
+    end
+
+    private def render_attachment_buttons(buttons : Entity) : Nil
+      buttons.children.to_a.each &.kill!
+      plan = @last_plan unless @mode.plan?
+      visible = !sources.empty? || !!plan
+      buttons << U::Shown.new(visible)
+      return unless visible
+      buttons << label("Attach", :muted, 12_f32, grow: true)
+      sources.each do |source|
+        kind = source.kind
+        buttons << button(kind.to_s.downcase, kind.to_s, variant: :quiet) { attach(kind) }
+      end
+      if plan
+        buttons << button("last-plan", "Plan", variant: :quiet) { set_attachment(Attachment.new("Last plan", plan)) }
       end
     end
 
@@ -333,7 +335,7 @@ module Garnet::Editor::Agent
         elsif @mode.build?
           view << paragraph("Review edits and commands before they run. Bash can access files outside the project.")
         end
-        view << paragraph("A new mode starts a fresh conversation. Attach a selection to include its current text.", :muted)
+        view << paragraph("Switching between Plan, Build and YOLO starts a new chat.", :muted)
         view << paragraph("Use a trusted adapter. Project data may be sent to your provider.", :muted, size: 12_f32)
       end
       @notice.try { |message| view << paragraph(message, :primary) }

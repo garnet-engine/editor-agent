@@ -20,6 +20,42 @@ module SessionFixture
 end
 
 describe A::Session do
+  it "includes each linked file and its readable snapshot before the prompt" do
+    WorkshopFixture.open do |editor, root|
+      session = A::Session.new(editor, SessionFixture.profile, :plan)
+      file = File.join(root, "test trip.gprof")
+      File.write(file, "profile")
+      session.submit("attachment blocks", A::Attachment.new("test trip.gprof", "selected recording", ["test trip.gprof"]))
+      SessionFixture.pump(session) { !session.busy? }
+      session.error.should be_nil
+      blocks = JSON.parse(session.reply.lchop("Reply ")).as_a
+      blocks.map(&.["type"].as_s).should eq(%w[text resource_link resource text])
+      blocks[1]["name"].should eq("test trip.gprof")
+      blocks[1]["uri"].should eq(Garnet::CodeEditor::LSP.uri_for(file))
+      blocks[2]["resource"]["text"].should eq("selected recording")
+      blocks.last["text"].should eq("attachment blocks")
+    ensure
+      session.try &.close
+    end
+  end
+
+  it "keeps the resource link and sends a readable snapshot without embedded context" do
+    WorkshopFixture.open do |editor, root|
+      session = A::Session.new(editor, SessionFixture.profile("text"), :plan)
+      source = File.join(root, "sprite.png")
+      File.write(source, Bytes[0xff, 0, 0xff])
+      session.submit("attachment blocks", A::Attachment.new("sprite.png", "sprite metadata", [source]))
+      SessionFixture.pump(session) { !session.busy? }
+      session.error.should be_nil
+      blocks = JSON.parse(session.reply.lchop("Reply ")).as_a
+      blocks.map(&.["type"].as_s).should eq(%w[text resource_link text text])
+      blocks[1]["uri"].as_s.should end_with("/sprite.png")
+      blocks[2]["text"].should eq("Attached sprite.png\nsprite metadata")
+    ensure
+      session.try &.close
+    end
+  end
+
   it "updates tool status by ID and keeps a large streamed response valid and attachable" do
     WorkshopFixture.open do |editor, _|
       session = A::Session.new(editor, SessionFixture.profile, A::Mode::Plan)

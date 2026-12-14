@@ -18,6 +18,27 @@ ensure
 end
 
 describe A::Files do
+  it "links only the chosen recording under .garnet without granting file tools hidden access" do
+    with_files do |files, _, root|
+      directory = File.join(root, ".garnet", "profiles")
+      Dir.mkdir_p(directory)
+      active = File.join(directory, "selected.gprof")
+      other = File.join(directory, "another.gprof")
+      File.write(active, "recording")
+      File.write(other, "another")
+      files.attachment_path(active, active).should eq(File.realpath(active))
+      files.attachment_path(".garnet/profiles/selected.gprof", active).should eq(File.realpath(active))
+      expect_raises(ArgumentError) { files.attachment_path(other, active) }
+      expect_raises(ArgumentError) { files.attachment_path(".garnet/mcp.json", active) }
+      expect_raises(ArgumentError) { files.attachment_path(".garnet/mcp.json", ".garnet/mcp.json") }
+      expect_raises(ArgumentError) { files.attachment_path(active, nil) }
+      expect_raises(ArgumentError) { files.read(active) }
+      expect_raises(ArgumentError) { files.write(active, "no") }
+      File.delete(active)
+      expect_raises(ArgumentError, /no longer exists/) { files.attachment_path(active, active) }
+    end
+  end
+
   it "uses live text for reads, line ranges, search and edits and respects the existing undo history" do
     with_files do |files, pane, root|
       path = File.join(root, "src", "pilot.cr")
@@ -81,6 +102,27 @@ describe A::Files do
   end
 
   {% unless flag?(:win32) %}
+    it "revalidates canonical recording links through a project alias and rejects symlink replacements" do
+      with_files do |_, _, root|
+        directory = File.join(root, ".garnet", "profiles")
+        Dir.mkdir_p(directory)
+        link = File.tempname("workshop-root")
+        File.symlink(root, link)
+        begin
+          files = A::Files.new(link)
+          selected = File.join(link, ".garnet", "profiles", "boat.gprof")
+          File.write(selected, "recording")
+          captured = files.attachment_path(selected, selected)
+          files.attachment_path(captured, selected).should eq(File.realpath(selected))
+          File.delete(selected)
+          File.symlink(File.join(root, "src", "pilot.cr"), selected)
+          expect_raises(ArgumentError) { files.attachment_path(captured, selected) }
+        ensure
+          File.delete?(link)
+        end
+      end
+    end
+
     it "does not follow links, including a parent replaced while reviewing" do
       with_files do |files, _, root|
         outside = File.tempname("outside")

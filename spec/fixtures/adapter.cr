@@ -40,6 +40,7 @@ module AdapterFixture
   end
 
   def self.respond(server, question, mode, count, blocks)
+    return blocks.to_json if question == "attachment blocks"
     if question == "stream"
       send_update({sessionUpdate: "tool_call", toolCallId: "one", title: "Read pilot.cr", status: "in_progress"})
       return "海" * 24000
@@ -80,7 +81,7 @@ module AdapterFixture
 
   def self.handshake(id, kind)
     return if kind == "silent"
-    reply(id, {protocolVersion: 1, agentCapabilities: {promptCapabilities: {embeddedContext: true}, mcpCapabilities: {http: kind != "stdio"}}})
+    reply(id, {protocolVersion: 1, agentCapabilities: {promptCapabilities: {embeddedContext: kind != "text"}, mcpCapabilities: {http: kind != "stdio"}}})
   end
 
   def self.run(kind : String)

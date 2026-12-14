@@ -32,6 +32,15 @@ private class SidebarDriver
     node("prompt")[UI::Editable].field.buffer
   end
 
+  def send_attachment(action : String)
+    click(action)
+    node("remove")
+    prompt.replace_all("attachment blocks")
+    click("send")
+    wait("reply")
+    JSON.parse(node("reply")[UI::Semantics].label.to_s.lchop("Reply ")).as_a
+  end
+
   def bounds(name)
     frame.accessibility.find! { |item| item.test_id == "agent:#{name}" }.bounds
   end
@@ -77,12 +86,12 @@ private class SidebarDriver
   end
 end
 
-private def sidebar(&)
+private def sidebar(*, project = false, &)
   previous = %w[GARNET_ACP_COMMAND GARNET_ACP_ARGS GARNET_EDITOR_AGENT].to_h { |key| {key, ENV[key]?} }
   ENV["GARNET_EDITOR_AGENT"] = "1"
   ENV["GARNET_ACP_COMMAND"] = Process.executable_path
   ENV["GARNET_ACP_ARGS"] = ["--garnet-agent-fixture"].to_json
-  WorkshopFixture.open do |editor, root|
+  WorkshopFixture.open(project: project) do |editor, root|
     driver = SidebarDriver.new(editor)
     driver.click("toggle")
     yield driver, root
@@ -92,6 +101,93 @@ ensure
 end
 
 describe Garnet::Editor::Agent::Sidebar do
+  it "offers only the active editor mode's sources in the sidebar and command palette" do
+    sidebar do |driver, root|
+      driver.editor.code_pane.open_file(File.join(root, "pilot.cr"))
+      driver.editor.select_node("boat")
+      driver.prompt.replace_all("unsent")
+      composer = driver.node("prompt")
+      {"scenes" => %w[selection], "assets" => %w[selection],
+       "profiler" => %w[file selection], "animation" => %w[file selection],
+       "code" => %w[file selection diagnostics]}.each do |mode, sources|
+        driver.editor.set_mode(mode)
+        frame = driver.frame
+        %w[file selection diagnostics].each do |key|
+          frame.find(test_id: "agent:#{key}").size.should eq(sources.includes?(key) ? 1 : 0)
+          driver.editor.commands["workspace.agent_#{key}"].enabled?.should eq(sources.includes?(key))
+        end
+        driver.prompt.text.should eq("unsent")
+        driver.node("prompt").should eq(composer)
+      end
+      driver.editor.set_mode("scenes")
+      driver.editor.run_command("workspace.agent_file").should be_false
+      driver.frame.find(test_id: "agent:remove").should be_empty
+    end
+  end
+
+  it "sends the recording explicitly chosen in Profiler and leaves ordinary file access unchanged" do
+    sidebar do |driver, root|
+      dir = File.join(root, ".garnet", "profiles")
+      Dir.mkdir_p(dir)
+      path = File.join(dir, "harbor trip.gprof")
+      Garnet::Profile::Session.new.write(path)
+      driver.editor.set_mode("profiler")
+      driver.editor.open_profile_session(path)
+      driver.click("file")
+      driver.node("remove")
+      driver.editor.set_mode("scenes")
+      driver.frame.find(test_id: "agent:file").should be_empty
+      driver.prompt.replace_all("attachment blocks")
+      driver.click("send")
+      driver.wait("reply")
+      blocks = JSON.parse(driver.node("reply")[UI::Semantics].label.to_s.lchop("Reply ")).as_a
+      blocks[1]["type"].should eq("resource_link")
+      blocks[1]["uri"].as_s.should end_with("/.garnet/profiles/harbor%20trip.gprof")
+      JSON.parse(blocks[2]["resource"]["text"].as_s)["frames"].should eq(0)
+      expect_raises(ArgumentError) { Garnet::Editor::Agent::Files.new(root).read(path) }
+    end
+  end
+
+  it "sends the asset file, controller or state node visible in the active view through ACP" do
+    sidebar(project: true) do |driver, root|
+      editor = driver.editor
+      editor.select_node("boat")
+      editor.code_pane.open_file(File.join(root, "pilot.cr"))
+      editor.set_mode("assets")
+      assets = editor.plugins.mode("assets").mode.as(Garnet::Editor::AssetsMode)
+      database = editor.mode_context.assets || fail("Missing asset database")
+      assets.select_asset(database.entry("rock").guid)
+      asset = driver.send_attachment("selection")
+      asset[1]["uri"].as_s.should end_with("/assets/boat.anim.json")
+      JSON.parse(asset[2]["resource"]["text"].as_s)["assets"][0]["id"].should eq("rock")
+
+      editor.set_mode("animation")
+      animation = editor.plugins.mode("animation").mode.as(Garnet::Editor::AnimationMode)
+      animation.open_asset("controller").should be_true
+      driver.frame
+      controller = driver.send_attachment("file")
+      controller[1]["uri"].as_s.should end_with("/assets/boat.animgraph.json")
+      JSON.parse(controller[2]["resource"]["text"].as_s)["layers"][0]["name"].should eq("base")
+
+      canvas = animation.graph_editor || fail("Missing state machine")
+      idle = Garnet::Editor::AnimationGraphProjection.node_id_for_state(canvas.graph, "idle") || fail("Missing idle")
+      canvas.selection.replace(nodes: [idle])
+      selection = driver.send_attachment("selection")
+      selection.map(&.["type"].as_s).should eq(%w[text resource text])
+      JSON.parse(selection[1]["resource"]["text"].as_s)["nodes"][0]["state"]["name"].should eq("idle")
+    end
+  end
+
+  it "does not substitute a hidden scene selection for an empty code selection" do
+    sidebar do |driver, root|
+      driver.editor.select_node("boat")
+      driver.editor.set_mode("code")
+      driver.editor.code_pane.open_file(File.join(root, "pilot.cr"))
+      driver.click("selection")
+      driver.frame.find(test_id: "agent:remove").should be_empty
+    end
+  end
+
   it "puts one mode selector below the draft, beside Send, and opens the menu inside the window" do
     sidebar do |driver, _|
       driver.width = 950_f32
@@ -168,6 +264,7 @@ describe Garnet::Editor::Agent::Sidebar do
       driver.click("send")
       driver.wait("reply")
       driver.node("reply")[UI::Semantics].label.to_s.should contain(%(["boat"]))
+      driver.node("reply")[UI::Semantics].label.to_s.should contain(%("name":"Boat"))
       driver.editor.set_mode("code")
       driver.click("selection")
       driver.prompt.replace_all("second")
@@ -181,6 +278,7 @@ describe Garnet::Editor::Agent::Sidebar do
     sidebar do |driver, root|
       driver.focused.should eq("agent:prompt")
       driver.prompt.replace_all("still editing")
+      driver.editor.set_mode("code")
       driver.editor.code_pane.open_file(File.join(root, "pilot.cr"))
       driver.click("file")
       driver.focused.should eq("agent:prompt")
@@ -191,6 +289,7 @@ describe Garnet::Editor::Agent::Sidebar do
 
   it "attaches the current unsaved file explicitly and transfers a plan only on request" do
     sidebar do |driver, root|
+      driver.editor.set_mode("code")
       buf = driver.editor.code_pane.open_file(File.join(root, "pilot.cr")).as(Garnet::CodeEditor::CodeBuffer)
       buf.insert("live ")
       driver.click("file")
@@ -228,15 +327,16 @@ describe Garnet::Editor::Agent::Sidebar do
     end
   end
 
-  it "accepts an explicit editor selection and streams a reply without switching modes" do
+  it "never attaches a hidden code selection when Scenes has no entity selected" do
     sidebar do |driver, root|
       buf = driver.editor.code_pane.open_file(File.join(root, "pilot.cr")).as(Garnet::CodeEditor::CodeBuffer)
       buf.select(0, 4)
       driver.click("selection")
+      driver.frame.find(test_id: "agent:remove").should be_empty
       driver.prompt.replace_all("first")
       driver.click("send")
       driver.wait("reply")
-      driver.node("reply")[UI::Semantics].label.to_s.should contain("Reply plan/1: bash=false wave")
+      driver.node("reply")[UI::Semantics].label.to_s.should eq("Reply plan/1: bash=false")
       driver.editor.mode.should eq("scenes")
     end
   end

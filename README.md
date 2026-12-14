@@ -17,12 +17,9 @@ Hiding the column keeps the conversation running. A new approval brings it back.
    It does not install packages. Pick the adapter in **Settings**.
 3. Run `garnet edit`. Click **Agent**. The dropdown below the message box
    starts in **Plan**. Use it to switch to **Build** or **YOLO**. You can
-   change modes without losing an unsent draft. To include context, attach a
-   file, selection or diagnostics. For example, select a boat, attach the
-   selection and ask “Which system updates this boat during Preview?” Choose
-   **Send** to submit the message.
-   When both a scene and Code have a selection, **Selection** attaches the
-   selected text in Code and the selected scene nodes in other modes.
+   change modes without losing an unsent draft. For example, select a boat in
+   Scenes, click **Selection** and ask “Which system updates this boat during
+   Preview?” Choose **Send** to submit the message.
 4. Use **Stop** to cancel the active prompt, pending approvals and running
    tools. **New chat** clears the conversation and returns to Plan. Switching
    permission modes also opens a fresh session. **Attach → Plan** can carry the
@@ -75,6 +72,26 @@ change files outside the project, access the network and run other programs.
 Commands see saved files. Their environment excludes most inherited variables,
 but this is not a sandbox. Even an identical command can behave differently
 after a script or dependency changes. Use one-time grants for those commands.
+
+## Attaching context
+
+The active Workshop mode supplies the attachment buttons and palette actions
+through `EditorMode#attachment_sources`. The agent captures context only on
+request. An empty selection prompts you to select something in the current mode.
+
+| Workshop mode | Selection | File | Diagnostics |
+| --- | --- | --- | --- |
+| Scenes | Selected scene entities with their components | — | — |
+| Assets | Selected project files and asset metadata | — | — |
+| Profiler | Selected timeline span or GPU pass in the open recording | Open `.gprof` recording and timing overview | — |
+| Animation | Selected state machine nodes, layer and transitions | Open `.animgraph.json` controller including unsaved edits | — |
+| Code | Selected text | Active buffer including unsaved edits | Active file |
+
+The named attachment stays with your draft when you switch Workshop modes.
+Choose **Remove** to discard it or attach something else to replace it.
+Linked files use ACP resource links. The snapshot is embedded when the agent
+supports it and sent as text otherwise. Linking the open profile in
+`.garnet` grants no additional file tool permissions.
 
 ## Project and Workshop tools
 

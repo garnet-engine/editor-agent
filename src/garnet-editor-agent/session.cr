@@ -2,7 +2,7 @@ require "./adapter"
 require "./tools"
 
 module Garnet::Editor::Agent
-  record Attachment, name : String, text : String
+  alias Attachment = Editor::ModeAttachment
 
   # One conversation owns one process, permission set and MCP capability.
   # All Workshop state (including visible output) lives on the editor thread.
@@ -40,7 +40,7 @@ module Garnet::Editor::Agent
       @events.values.map { |name, status| "#{name} · #{status.gsub('_', ' ')}" }
     end
 
-    def initialize(workspace : Workspace, @adapter : Adapter, @mode : Mode, @timeout : Time::Span = 20.seconds)
+    def initialize(@workspace : Workspace, @adapter : Adapter, @mode : Mode, @timeout : Time::Span = 20.seconds)
       root = workspace.mode_context.project_root || raise ArgumentError.new("Open a project to start an agent")
       files = Files.new(root, workspace.code_pane)
       @permissions = @adapter.permissions(files.root, @mode)
@@ -48,10 +48,20 @@ module Garnet::Editor::Agent
       @tools = Tools.new(@services, workspace)
     end
 
+    # Check at capture for immediate feedback and again at send in case a
+    # link was replaced or its recording closed while composing the prompt.
+    def self.checked_attachment(snapshot : Attachment, files : Files, profile : String?) : Attachment
+      raise ArgumentError.new("Select less than 64 KiB of text.") if snapshot.text.bytesize > 65536
+      snapshot.source_path.try { |path| files.path(path) }
+      paths = snapshot.files.map { |path| files.attachment_path(path, profile) }
+      snapshot.copy_with(files: paths)
+    end
+
     def submit(prompt : String, attachment : Attachment? = nil) : Nil
       raise ArgumentError.new("Enter a message") if prompt.blank?
-      raise ArgumentError.new("Message too long") if prompt.bytesize > 65536 || (attachment.try(&.text.bytesize) || 0) > 65536
-      start(prompt, attachment)
+      raise ArgumentError.new("Message too long") if prompt.bytesize > 65536
+      checked = attachment.try { |item| Session.checked_attachment(item, @services.files, @workspace.profile_session_path) }
+      start(prompt, checked)
     end
 
     # Connect without sending any prompt or project text.
@@ -142,6 +152,10 @@ module Garnet::Editor::Agent
       policy += " Prefer Garnet tools for live project files, scene and diagnostics. Open buffers are unsaved drafts. Bash sees saved files." if @workshop
       blocks = [P::PromptContent.text(policy)]
       if attachment
+        attachment.files.each do |path|
+          uri = Garnet::CodeEditor::LSP.uri_for(path)
+          blocks << P::PromptContent.resource_link(uri, File.basename(path))
+        end
         if @embedded
           uri = "garnet://workshop/#{URI.encode_path_segment(attachment.name)}"
           blocks << P::PromptContent.resource(uri, attachment.text, "text/plain")
