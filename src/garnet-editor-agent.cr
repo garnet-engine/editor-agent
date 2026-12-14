@@ -10,10 +10,10 @@ class Garnet::Editor::Agent::Plugin < Garnet::Editor::WorkbenchPlugin
     context.commands.register("workspace.agent", "Toggle Agent", category: "View", keys: ["mod+shift+a"]) do
       sidebar.toggle
     end
-    context.commands.register("workspace.agent_selection", "Attach Code Selection", category: "Agent") { sidebar.attach_selection }
+    context.commands.register("workspace.agent_selection", "Attach Selection", category: "Agent") { sidebar.attach_selection }
     context.commands.register("workspace.agent_file", "Attach Current File", category: "Agent") { sidebar.attach_file }
     context.commands.register("workspace.agent_diagnostics", "Attach Code Diagnostics", category: "Agent") { sidebar.attach_diagnostics }
-    context.contributions.toolbar_item("workspace.agent", "Agent")
+    context.contributions.toolbar_item("workspace.agent", "Agent", sidebar: true)
     context.contributions.menu_item(:workspace, "workspace.agent")
   end
 end

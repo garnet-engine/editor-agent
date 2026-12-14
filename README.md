@@ -1,8 +1,9 @@
 # Garnet Workshop agent
 
 An optional [Agent Client Protocol](https://agentclientprotocol.com/) client for
-Workshop. **Agent** in the toolbar or **Cmd/Ctrl + Shift + A** opens a resizable
-column beside the current mode. Switch between Scenes, Assets, Animation, Code,
+Workshop. The **Agent** sidebar icon at the far right of the top bar or
+**Cmd/Ctrl + Shift + A** toggles a resizable column beside the current mode.
+Switch between Scenes, Assets, Animation, Code,
 Profiler and project modes without losing the chat, draft or pending review.
 Hiding the column keeps the conversation running. A new approval brings it back.
 
@@ -17,6 +18,8 @@ Hiding the column keeps the conversation running. A new approval brings it back.
 3. Run `garnet edit`. Click **Agent**, optionally attach a file, selection or
    diagnostics, enter a question and choose **Send**. For example, select a
    boat and ask “Which system updates the selected boat during Preview?”
+   When both a scene and Code have a selection, **Selection** attaches the
+   selected text in Code and the selected scene nodes in other modes.
 4. Use **Stop** to cancel the active prompt, pending approvals and running
    tools. **New chat** clears the conversation and returns to Plan. Switching
    permission modes also opens a fresh session. **Attach → Plan** can carry the
