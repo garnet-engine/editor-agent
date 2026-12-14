@@ -21,7 +21,10 @@ module Garnet::Editor::Agent
     end
 
     private def label(text : String, color : Symbol = :foreground, size = 13_f32, *, id : String? = nil, grow = false) : Entity
-      item = U::Widgets.label(U::Label.new(text, @font, size, @workspace.view.theme.color(color)),
+      # Keep control characters in the original message for ACP and
+      # accessibility, but give the font only printable text.
+      display = text.gsub(/[\x00-\x09\x0b\x0c\x0e-\x1f\x7f-\x{9f}]/) { |char| char == "\t" ? "    " : "�" }
+      item = U::Widgets.label(U::Label.new(display, @font, size, @workspace.view.theme.color(color)),
         U::Style.new(layout: L::Style.new(grow: grow ? 1_f32 : 0_f32, shrink: grow ? 1_f32 : 0_f32,
           basis: grow ? L::Length.points(0_f32) : nil, min_width: 0_f32, padding: 1_f32), clip: true))
       item << U::Semantics.new(:status, text, test_id: "agent:#{id}") if id
@@ -29,6 +32,18 @@ module Garnet::Editor::Agent
     end
 
     private def paragraph(text : String, color : Symbol = :foreground, *, id : String? = nil, size = 13_f32) : Entity
+      # Natural and minimum width measurements can put every grapheme on
+      # its own line. Keep each label within the 4,096-line layout budget.
+      return paragraph_row(text, color, size, id) if text.size < 4096
+      group = U::Widgets.panel(U::Style.new(layout: L::Style.new(shrink: 0_f32, min_width: 0_f32)))
+      group << U::Semantics.new(:status, text, test_id: "agent:#{id}") if id
+      text.each_grapheme.each_slice(4095) do |chunk|
+        group << paragraph_row(chunk.join, color, size)
+      end
+      group
+    end
+
+    private def paragraph_row(text : String, color : Symbol, size : Float32, id : String? = nil) : Entity
       holder = row
       holder << label(text, color, size, id: id, grow: true)
       holder
@@ -63,22 +78,88 @@ module Garnet::Editor::Agent
       path.close
     end
 
+    private CHEVRON_LEFT = Garnet::Vector::Path.build do |path|
+      path.move_to(6, 0)
+      path.line_to(0, 6)
+      path.line_to(6, 12)
+      path.line_to(7.5, 10.5)
+      path.line_to(3, 6)
+      path.line_to(7.5, 1.5)
+      path.close
+    end
+
+    private def back_button(&action : ->) : Entity
+      control = button("back", "Back to conversations", variant: :quiet, &action)
+      control.delete(U::Caption)
+      control << U::Style.new(layout: L::Style.new(direction: :row, align: :center, gap: 4, height: 28, padding: 4, shrink: 0))
+      icon = U::Widgets.panel(U::Style.new(layout: L::Style.new(width: 8, height: 12)))
+      icon << U::Icon.new(CHEVRON_LEFT, :primary)
+      control << icon
+      control << label("Back", :primary)
+      control
+    end
+
     private def mode_selector : Entity
+      selector("mode", "Agent mode", @mode.label, Mode.values.map(&.label), @mode.value, width: 112_f32) do |index|
+        select_mode(Mode.values[index])
+      end
+    end
+
+    private MENU_ITEM_HEIGHT = 28_f32
+    private MENU_PAGE        =      8
+
+    private def selector(id : String, title : String, caption : String, entries : Array(String), selected : Int32?,
+                         *, width : Float32, load = false, &choose : Int32 ->) : Entity
+      mode = id == "mode"
       trigger = U::Widgets.button(style: U::Style.new(layout: L::Style.new(direction: :row, align: :center,
-        width: L::Length.points(78_f32), height: L::Length.points(28_f32), padding: 6_f32, gap: 4_f32, shrink: 0_f32)))
+        width: mode ? L::Length.points(78_f32) : nil, height: mode ? 28_f32 : 23_f32, padding: 4_f32,
+        grow: mode ? 0_f32 : (id == "model" ? 1.35_f32 : 1_f32), basis: mode ? nil : L::Length.points(0),
+        min_width: 0_f32, gap: 4_f32, shrink: 0_f32), clip: true))
       trigger << Editor::Button.new
-      trigger << U::CursorHint.new(:hand)
-      trigger << U::Semantics.new(:combo_box, "Agent mode, #{@mode.label}", test_id: "agent:mode")
-      trigger << label(@mode.label, grow: true)
+      trigger << U::Semantics.new(:combo_box, title == caption ? title : "#{title}, #{caption}", test_id: "agent:#{id}")
+      trigger << label(caption, size: mode ? 13_f32 : 12_f32, grow: true)
       arrow = U::Widgets.panel(U::Style.new(layout: L::Style.new(width: L::Length.points(8_f32), height: L::Length.points(5_f32))))
       arrow << U::Icon.new(DISCLOSURE_DOWN, :muted)
       trigger << arrow
-      actions = Mode.values.map do |mode|
-        U::MenuAction.new(U::Label.new(mode.label, @font, 13_f32), -> { select_mode(mode) })
+      if @working || !@queue.empty?
+        trigger << trigger[U::Style].with_enabled(false)
+        return trigger
       end
-      @mode_menu = menu = U::Widgets.dropdown_menu(@workspace.view.entity, trigger, actions, width: 112_f32)
-      menu.children.each_with_index { |item, index| item << U::Current.new if index == @mode.value }
+      trigger << U::CursorHint.new(:hand)
+      if load
+        trigger[U::Interactive].state.on(:click) do |event|
+          event.defer { dispatch { load_options(id) } }
+        end
+        return trigger
+      end
+      actions = entries.map_with_index do |name, index|
+        U::MenuAction.new(U::Label.new(name, @font, 13_f32), -> { dispatch { choose.call(index) } })
+      end
+      menu = U::Widgets.dropdown_menu(@workspace.view.entity, trigger, actions, width: width)
+      @menus[id] = menu
+      prepare_menu(menu, selected, actions.size)
       trigger
+    end
+
+    private def prepare_menu(menu, selected, count) : Nil
+      if count > MENU_PAGE
+        menu << U::Style.new(layout: menu[U::Style].layout.with_height(MENU_PAGE * MENU_ITEM_HEIGHT), clip: true)
+        menu << U::Scroll.new
+      end
+      menu.children.each_with_index do |item, index|
+        item << U::Current.new if index == selected
+        item << U::Style.new(layout: L::Style.new(height: MENU_ITEM_HEIGHT, padding: 4_f32, shrink: 0_f32, min_width: 0_f32), clip: true)
+        next unless scroll = menu[U::Scroll]?
+        # Spatial navigation only considers visible rows. Reveal the row
+        # after/before the focus without moving targets under a pressed pointer.
+        state = item[U::Interactive].state
+        state.on(:focus) do
+          next if state.pressed?
+          first = (index + 2 - MENU_PAGE) * MENU_ITEM_HEIGHT
+          last = (index - 1) * MENU_ITEM_HEIGHT
+          scroll.position.offset = scroll.position.offset.clamp(first, last)
+        end
+      end
     end
 
     private def composer : Entity
@@ -87,6 +168,7 @@ module Garnet::Editor::Agent
         background: @workspace.view.theme.color(:background), rounded_clip: false))
       field << U::Semantics.new(:text_field, "Message the agent", test_id: "agent:prompt")
       interaction = field[U::Interactive].state
+      interaction.on(:pointer_down) { @pending_menu = nil }
       field << U::Bind.apply(-> { interaction.focused? }, -> { interaction.revision }) do |node, focused|
         node << U::BoxStyle.new(fill: :background, radius: 5_f32,
           border: U::Border.new(1_f32, focused ? :primary : :border))

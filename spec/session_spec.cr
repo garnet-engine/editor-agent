@@ -20,6 +20,108 @@ module SessionFixture
 end
 
 describe A::Session do
+  it "continues a loaded conversation even when a legacy model preference differs" do
+    WorkshopFixture.open do |editor, _|
+      session = A::Session.new(editor, SessionFixture.profile("history"), :plan,
+        preferences: A::Preferences.new("tide"), restore_id: "first")
+      session.connect
+      SessionFixture.pump(session) { !session.busy? }
+      session.error.should be_nil
+      session.take_history.try(&.last.reply).should eq("Replay complete")
+      session.options.try(&.model).should eq("reef")
+      session.preferences.model.should be_nil
+      session.submit("continue")
+      SessionFixture.pump(session) { !session.busy? }
+      session.reply.should contain("plan/1: bash=false")
+    ensure
+      session.try &.close
+    end
+  end
+
+  it "closes the session if the adapter changes permission mode while switching models" do
+    WorkshopFixture.open do |editor, _|
+      session = A::Session.new(editor, SessionFixture.profile("choices"), :plan)
+      session.connect
+      SessionFixture.pump(session) { !session.busy? }
+      session.configure(A::Preferences.new("other-14"))
+      SessionFixture.pump(session) { !session.busy? }
+      session.closed?.should be_true
+      session.error.to_s.should contain("permission mode")
+    ensure
+      session.try &.close
+    end
+  end
+
+  it "discards preferences no longer offered by the adapter" do
+    WorkshopFixture.open do |editor, _|
+      session = A::Session.new(editor, SessionFixture.profile("choices"), :plan,
+        preferences: A::Preferences.new("retired", "max"))
+      session.submit("check")
+      SessionFixture.pump(session) { !session.busy? }
+      session.error.should be_nil
+      session.reply.should eq("Reply plan/1 reef normal")
+      session.preferences.should eq(A::Preferences.new)
+    ensure
+      session.try &.close
+    end
+  end
+
+  it "disconnects safely when a running adapter sends malformed settings" do
+    WorkshopFixture.open do |editor, _|
+      session = A::Session.new(editor, SessionFixture.profile("choices"), :plan)
+      session.submit("invalid settings")
+      SessionFixture.pump(session) { !session.busy? }
+      session.closed?.should be_true
+      session.error.to_s.should contain("invalid settings")
+    ensure
+      session.try &.close
+    end
+  end
+
+  it "does not expose a permission setting under an ambiguous model or reasoning ID" do
+    %w[model reasoning].each do |id|
+      response = ACP::Protocol::SessionNewResult.new("one",
+        config_options: [ACP::Protocol::SessionConfigOption.new(id, category: "mode", current_value: "plan")])
+      expect_raises(ArgumentError, /permission/) { A::Options.new(response) }
+    end
+  end
+
+  it "includes each linked file and its readable snapshot before the prompt" do
+    WorkshopFixture.open do |editor, root|
+      session = A::Session.new(editor, SessionFixture.profile, :plan)
+      file = File.join(root, "test trip.gprof")
+      File.write(file, "profile")
+      session.submit("attachment blocks", A::Attachment.new("test trip.gprof", "selected recording", ["test trip.gprof"]))
+      SessionFixture.pump(session) { !session.busy? }
+      session.error.should be_nil
+      blocks = JSON.parse(session.reply.lchop("Reply ")).as_a
+      blocks.map(&.["type"].as_s).should eq(%w[text resource_link resource text])
+      blocks[1]["name"].should eq("test trip.gprof")
+      blocks[1]["uri"].should eq(Garnet::CodeEditor::LSP.uri_for(file))
+      blocks[2]["resource"]["text"].should eq("selected recording")
+      blocks.last["text"].should eq("attachment blocks")
+    ensure
+      session.try &.close
+    end
+  end
+
+  it "keeps the resource link and sends a readable snapshot without embedded context" do
+    WorkshopFixture.open do |editor, root|
+      session = A::Session.new(editor, SessionFixture.profile("text"), :plan)
+      source = File.join(root, "sprite.png")
+      File.write(source, Bytes[0xff, 0, 0xff])
+      session.submit("attachment blocks", A::Attachment.new("sprite.png", "sprite metadata", [source]))
+      SessionFixture.pump(session) { !session.busy? }
+      session.error.should be_nil
+      blocks = JSON.parse(session.reply.lchop("Reply ")).as_a
+      blocks.map(&.["type"].as_s).should eq(%w[text resource_link text text])
+      blocks[1]["uri"].as_s.should end_with("/sprite.png")
+      blocks[2]["text"].should eq("Attached sprite.png\nsprite metadata")
+    ensure
+      session.try &.close
+    end
+  end
+
   it "updates tool status by ID and keeps a large streamed response valid and attachable" do
     WorkshopFixture.open do |editor, _|
       session = A::Session.new(editor, SessionFixture.profile, A::Mode::Plan)
@@ -124,6 +226,41 @@ describe A::Session do
       ensure
         session.close
       end
+    end
+  end
+
+  it "handles an interrupt before the first prompt is sent without a stray cancellation" do
+    WorkshopFixture.open do |editor, root|
+      session = A::Session.new(editor, SessionFixture.profile, :plan)
+      session.submit("hold")
+      session.interrupt
+      session.interrupt
+      SessionFixture.pump(session) { !session.busy? }
+      session.can_continue?.should be_true
+      session.submit("new direction")
+      SessionFixture.pump(session) { !session.busy? }
+      session.reply.should contain("Reply plan/1")
+      File.exists?(File.join(root, "cancelled")).should be_false
+    ensure
+      session.try &.close
+    end
+  end
+
+  it "closes a nonresponsive adapter instead of overlapping the next turn" do
+    WorkshopFixture.open do |editor, root|
+      session = A::Session.new(editor, SessionFixture.profile, :plan, interrupt_timeout: 250.milliseconds)
+      session.submit("ignore cancel")
+      SessionFixture.pump(session) { !session.reply.empty? }
+      session.interrupt
+      session.interrupting?.should be_true
+      session.busy?.should be_true
+      SessionFixture.pump(session) { !session.busy? }
+      session.closed?.should be_true
+      session.can_continue?.should be_false
+      session.error.to_s.should contain("did not stop")
+      File.exists?(File.join(root, "cancelled")).should be_true
+    ensure
+      session.try &.close
     end
   end
 

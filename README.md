@@ -1,8 +1,9 @@
 # Garnet Workshop agent
 
 An optional [Agent Client Protocol](https://agentclientprotocol.com/) client for
-Workshop. The **Agent** sidebar icon at the far right of the top bar or
-**Cmd/Ctrl + Shift + A** toggles a resizable column beside the current mode.
+Workshop. Click the **Agent** robot at the far right of the top bar or press
+**Cmd/Ctrl + Shift + A** to toggle a resizable column beside the current mode.
+The robot fills with the theme's accent color while the sidebar is open.
 Switch between Scenes, Assets, Animation, Code,
 Profiler and project modes without losing the chat, draft or pending review.
 Hiding the column keeps the conversation running. A new approval brings it back.
@@ -14,17 +15,16 @@ Hiding the column keeps the conversation running. A new approval brings it back.
    A profile that explicitly lists plugins must include `garnet.agent`.
 2. Install and sign in to a trusted local ACP adapter. Workshop looks for
    `agy`, `codex-acp` and `claude-agent-acp` on the absolute entries of PATH.
-   It does not install packages. Pick the adapter in **Settings**.
-3. Run `garnet edit`. Click **Agent**. The dropdown below the message box
+   It can also reuse an existing single-package `npx` install of
+   `@agentclientprotocol/codex-acp` or `@agentclientprotocol/claude-agent-acp`
+   in the user's npm cache. Workshop never runs npm or downloads an adapter.
+3. Run `garnet edit`. Click **Agent → New chat**. The dropdown beside **Send**
    starts in **Plan**. Use it to switch to **Build** or **YOLO**. You can
-   change modes without losing an unsent draft. To include context, attach a
-   file, selection or diagnostics. For example, select a boat, attach the
-   selection and ask “Which system updates this boat during Preview?” Choose
-   **Send** to submit the message.
-   When both a scene and Code have a selection, **Selection** attaches the
-   selected text in Code and the selected scene nodes in other modes.
+   change modes without losing an unsent draft. For example, select a boat in
+   Scenes, click **Selection** and ask “Which system updates this boat during
+   Preview?” Choose **Send** to submit the message.
 4. Use **Stop** to cancel the active prompt, pending approvals and running
-   tools. **New chat** clears the conversation and returns to Plan. Switching
+   tools. **New chat** opens a separate conversation in Plan. Switching
    permission modes also opens a fresh session. **Attach → Plan** can carry the
    last Plan reply into Build or YOLO.
 
@@ -41,8 +41,74 @@ garnet edit
 `GARNET_ACP_AUTH` optionally names the adapter's ACP authentication method.
 Avoid putting credentials in command-line arguments. Only configure trusted
 adapters. A provider may send source and tool results to a remote service.
-Opening the sidebar starts no adapter. Each conversation launches one on the
-first prompt, then reuses its ACP session until stopped, disconnected or reset.
+Opening the sidebar starts no adapter. **Settings** shows the local executables
+and lets you forget approvals.
+
+## Conversations
+
+The sidebar starts on the project's **Conversations** list. A chat slides
+over the list. **Back** at the top left returns to it. Each conversation
+keeps its own input, attachments, queue, provider process and approvals.
+Empty chats disappear. A draft stays available while Workshop is open.
+The command palette's attachment actions start a draft from the list.
+
+Ongoing work, including YOLO commands, continues when you go back.
+**YOLO running** warns you when another chat can still act automatically.
+The list shows pending approvals and queue counts. A request in another
+chat shows **Approval needed** beside Back. Open that chat to review it.
+
+For ACP v1 adapters offering `loadSession`, Workshop remembers up to 50
+recent conversations per project under `garnet/agent/conversations` in
+the user's configuration directory. Each entry contains a short title from
+the first prompt, an adapter fingerprint and a session ID. Selecting an
+entry after restart calls `session/load` on the matching adapter and
+negotiates Plan again. Earlier messages depend on the provider's history.
+Workshop does not save transcripts, attachment contents, unsent drafts,
+queues or session grants in the index. **Settings → Remove from list**
+closes and forgets a chat locally after confirmation. The provider controls
+its own copy.
+
+Workshop keeps the three most recent idle, reloadable Plan sessions
+connected in the background. Older ones reconnect when you select them.
+This limit never interrupts a running turn, queued work or an approval.
+
+## Choose an agent, model and reasoning level
+
+The three dropdowns immediately below the message box control the ACP
+adapter, model and reasoning level. Changing adapters starts a new Plan chat
+and keeps the unsent draft and attachment. The first click on **Model** or
+**Reasoning**, or the first message, starts the selected adapter. Loading the
+menus sends no prompt or draft.
+
+Workshop shows the adapter's own choices. Pick the model first because it
+can change the reasoning levels. **Agent Default** clears an override and
+is the only entry when the adapter offers no choices. Adapters with ACP
+configuration options can change settings within the same conversation.
+Older adapters that only accept a model on session creation start a fresh
+chat when you change models.
+
+Workshop remembers the selected adapter per project and the model and
+reasoning overrides per adapter in `.garnet/settings.json`. It checks saved
+IDs against the available choices on connection. While a request is active
+or messages are queued, the dropdowns stay visible and locked.
+
+## Follow-up messages
+
+The message box stays open during a prompt, including Build approvals.
+**Queue** saves the message and its attachment together. Follow-ups run in
+order as each response finishes. You can keep typing, remove a queued item
+or switch Workshop views without changing what you queued.
+
+**Send now** moves the chosen message to the front. Workshop interrupts
+the current ACP v1 turn, cancels pending permissions and tools, waits for
+the turn to end and sends the follow-up in the same session. When the
+adapter is still connecting, the chosen message replaces the unsent prompt.
+Steering does not undo completed edits or commands.
+
+**Stop** pauses the queue. A disconnect, failed interruption or unavailable
+attachment also leaves pending messages in place. Choose **Send now** to
+resume. The permission dropdown is locked while work is running or queued.
+**New chat** leaves the original queue in its conversation.
 
 ## Permissions
 
@@ -63,7 +129,7 @@ Workshop selects only the adapter's one-time approval option. A provider
 offering only permanent approval gets no grant.
 
 Use **Settings → Forget approvals** to revoke saved and session approvals for
-the selected adapter and project. Durable grants are empty, hashed marker
+the selected adapter across this project's conversations. Durable grants are empty, hashed marker
 files in the user's configuration directory under `garnet/agent/grants`.
 A directory inside the project is ineligible. Plan ignores all grants.
 
@@ -75,6 +141,26 @@ change files outside the project, access the network and run other programs.
 Commands see saved files. Their environment excludes most inherited variables,
 but this is not a sandbox. Even an identical command can behave differently
 after a script or dependency changes. Use one-time grants for those commands.
+
+## Attaching context
+
+The active Workshop mode supplies the attachment buttons and palette actions
+through `EditorMode#attachment_sources`. The agent captures context only on
+request. An empty selection prompts you to select something in the current mode.
+
+| Workshop mode | Selection | File | Diagnostics |
+| --- | --- | --- | --- |
+| Scenes | Selected scene entities with their components | — | — |
+| Assets | Selected project files and asset metadata | — | — |
+| Profiler | Selected timeline span or GPU pass in the open recording | Open `.gprof` recording and timing overview | — |
+| Animation | Selected state machine nodes, layer and transitions | Open `.animgraph.json` controller including unsaved edits | — |
+| Code | Selected text | Active buffer including unsaved edits | Active file |
+
+The named attachment stays with your draft when you switch Workshop modes.
+Choose **Remove** to discard it or attach something else to replace it.
+Linked files use ACP resource links. The snapshot is embedded when the agent
+supports it and sent as text otherwise. Linking the open profile in
+`.garnet` grants no additional file tool permissions.
 
 ## Project and Workshop tools
 

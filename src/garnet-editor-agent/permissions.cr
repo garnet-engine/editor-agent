@@ -48,23 +48,7 @@ module Garnet::Editor::Agent
     def self.directory(root : String, adapter : String) : String?
       project = File.realpath(root)
       id = Digest::SHA256.hexdigest({project, adapter}.to_json)
-      [ENV["XDG_CONFIG_HOME"]?, ENV["APPDATA"]?, File.join(Path.home.to_s, ".config")].compact.each do |base|
-        next unless Path[base].absolute?
-        path = File.expand_path(File.join(base, "garnet", "agent", "grants", id))
-        # Validate the existing ancestor too, in case a config path is
-        # linked into a project or the platform aliases the temp directory.
-        parent = path
-        until Dir.exists?(parent)
-          break if File.dirname(parent) == parent
-          parent = File.dirname(parent)
-        end
-        real = File.realpath(parent)
-        next if ProjectPaths.relative?(Path[real], Path[project])
-        return path
-      rescue File::Error
-        next
-      end
-      nil
+      ProjectPaths.config_directory(project, "grants", id)
     end
 
     def initialize(@mode : Mode, @directory : String?)
@@ -117,9 +101,13 @@ module Garnet::Editor::Agent
       waiting.each(&.reply.call(Decision::Cancelled))
     end
 
-    def forget : Nil
+    def forget_session : Nil
       @session.clear
       @warning = nil
+    end
+
+    def forget : Nil
+      forget_session
       directory = @directory || return
       return unless Dir.exists?(directory)
       Dir.each_child(directory) do |file|

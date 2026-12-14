@@ -1,11 +1,11 @@
 module Garnet::Editor::Agent
-  class Sidebar
+  class Conversation
     # Keep decisions out of the scrolling content. Commands and diffs
     # remain inspectable in full even on a short display.
     private def render_review(session : Session, request : Action) : Nil
       token = session.permissions.request_id
-      @entity << paragraph("Build · #{request.name}", :primary, size: 15_f32)
       view = stream
+      @notice.try { |message| view << paragraph(message, :destructive) }
       detail = request.detail.gsub(/[\x00-\x09\x0b-\x1f\x7f\x{202a}-\x{202e}\x{2066}-\x{2069}]/) { |char| char.inspect[1...-1] }
       page_size = 2048
       pages = {1, (detail.size + page_size - 1) // page_size}.max
@@ -23,8 +23,10 @@ module Garnet::Editor::Agent
       end
       if request.scope
         @entity << paragraph("Remember for · #{request.summary || request.name}", :muted, size: 12_f32)
-        @entity << button("allow-session", "Allow this session") { session.permissions.resolve(:session, token) }
-        @entity << button("allow-always", "Always allow") { session.permissions.resolve(:always, token) }
+        remember = row
+        remember << button("allow-session", "Allow this session", grow: true) { session.permissions.resolve(:session, token) }
+        remember << button("allow-always", "Always allow", grow: true) { session.permissions.resolve(:always, token) }
+        @entity << remember
       else
         @entity << paragraph("The adapter provided too little information to remember this request.", :muted)
       end
