@@ -1130,17 +1130,50 @@ describe Garnet::Editor::Agent::Sidebar do
     end
   end
 
+  it "keeps the scene inspector inside the app when opening the agent with saved proportional docks" do
+    sidebar do |driver, _|
+      driver.width = 1800_f32
+      driver.click("toggle")
+      editor = driver.editor
+      editor.set_mode("scenes")
+      editor.docks.restore(UI::DockSplitState.new(
+        UI::DockStackState.new([:hierarchy], :hierarchy),
+        UI::DockSplitState.new(
+          UI::DockSplitState.new(
+            UI::DockStackState.new([:scene, :game], :scene),
+            UI::DockStackState.new([:palette, :project, :console, :diagnostics, :runtime], :palette, collapsed: true),
+            0.86_f32, vertical: true),
+          UI::DockStackState.new([:inspector], :inspector), 0.775_f32),
+        0.114_f32))
+      driver.frame.find(test_id: "toggle:inspector").size.should eq(1)
+      driver.click("toggle")
+      [1800_f32, 1440_f32, 1200_f32, 1800_f32].each do |width|
+        driver.width = width
+        current = driver.frame
+        panel = current.elements.find! { |e| e[1] == "agent:sidebar" }.last
+        toggle = current.accessibility.find { |node| node.test_id == "toggle:inspector" } || fail("Inspector was clipped at #{width}")
+        (toggle.bounds.x + toggle.bounds.width).should be_close(panel.x - 9, 1)
+      end
+    end
+  end
+
   it "reserves a separate column in all modes, preserving the Plan draft when hidden" do
     sidebar do |driver, _|
       driver.node("mode")[UI::Semantics].label.to_s.should contain("Plan")
       driver.prompt.replace_all("Check this draft")
       driver.editor.plugins.modes.each do |info|
         driver.editor.set_mode(info.id)
-        current = driver.frame
-        panel = current.elements.find! { |e| e[1] == "agent:sidebar" }.last
-        content = current.elements.find! { |e| e[1] == "mode:#{info.id}" }.last
-        (content.x + content.width).should be <= panel.x
-        panel.width.should be > 260_f32
+        [1440_f32, 1080_f32, 1800_f32].each do |width|
+          driver.width = width
+          current = driver.frame
+          panel = current.elements.find! { |e| e[1] == "agent:sidebar" }.last
+          mode = current.elements.find! { |e| e[1] == "mode:#{info.id}" }.first
+          # Frame#elements clips visible bounds. Check the underlying flex
+          # boxes too, so a cropped full-width mode can't pass the test.
+          current.box(mode).width.should be_close(panel.x - 6, 1)
+          (panel.x + panel.width).should be_close(width, 1)
+          panel.width.should be > 260_f32
+        end
         driver.prompt.text.should eq("Check this draft")
       end
       driver.click("toggle")
