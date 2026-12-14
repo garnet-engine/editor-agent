@@ -78,6 +78,27 @@ module Garnet::Editor::Agent
       path.close
     end
 
+    private CHEVRON_LEFT = Garnet::Vector::Path.build do |path|
+      path.move_to(6, 0)
+      path.line_to(0, 6)
+      path.line_to(6, 12)
+      path.line_to(7.5, 10.5)
+      path.line_to(3, 6)
+      path.line_to(7.5, 1.5)
+      path.close
+    end
+
+    private def back_button(&action : ->) : Entity
+      control = button("back", "Back to conversations", variant: :quiet, &action)
+      control.delete(U::Caption)
+      control << U::Style.new(layout: L::Style.new(direction: :row, align: :center, gap: 4, height: 28, padding: 4, shrink: 0))
+      icon = U::Widgets.panel(U::Style.new(layout: L::Style.new(width: 8, height: 12)))
+      icon << U::Icon.new(CHEVRON_LEFT, :primary)
+      control << icon
+      control << label("Back", :primary)
+      control
+    end
+
     private def mode_selector : Entity
       selector("mode", "Agent mode", @mode.label, Mode.values.map(&.label), @mode.value, width: 112_f32) do |index|
         select_mode(Mode.values[index])

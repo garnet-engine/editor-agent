@@ -1,4 +1,5 @@
 require "./options"
+require "./replay"
 require "./tools"
 
 module Garnet::Editor::Agent
@@ -45,6 +46,9 @@ module Garnet::Editor::Agent
     @client : ACP::ClientSession?
     @process : Process?
     @session_id : String?
+    @loadable = false
+    @replay : Replay?
+    @history : Deque(Message)?
     @provider_mode : String?
     @embedded = false
     @truncated = false
@@ -62,12 +66,22 @@ module Garnet::Editor::Agent
     end
 
     def initialize(@workspace : Workspace, @adapter : Adapter, @mode : Mode, @timeout : Time::Span = 20.seconds,
-                   *, @interrupt_timeout : Time::Span = 5.seconds, @preferences = Preferences.new)
+                   *, @interrupt_timeout : Time::Span = 5.seconds, @preferences = Preferences.new, @restore_id : String? = nil)
       root = workspace.mode_context.project_root || raise ArgumentError.new("Open a project to start an agent")
       files = Files.new(root, workspace.code_pane)
       @permissions = @adapter.permissions(files.root, @mode)
       @services = Services.new(files, @permissions, @mailbox)
       @tools = Tools.new(@services, workspace)
+      @replay = Replay.new if @restore_id
+    end
+
+    def saved_id : String?
+      @session_id if @loadable && @prompt_written
+    end
+
+    def take_history : Deque(Message)?
+      history, @history = @history, nil
+      history
     end
 
     # Check at capture for immediate feedback and again at send in case a
@@ -130,7 +144,7 @@ module Garnet::Editor::Agent
       @configuring = prompt.nil?
       @busy = true
       @revision += 1
-      @status = @configuring ? "Loading models…" : (@session_id ? "Working…" : "Connecting…")
+      @status = @restore_id && !@session_id ? "Opening chat…" : (@configuring ? "Loading models…" : (@session_id ? "Working…" : "Connecting…"))
       begin
         client = @client ||= launch
         id = @session_id
@@ -169,26 +183,43 @@ module Garnet::Editor::Agent
       embedded = !!caps.try(&.prompt_capabilities).try(&.embedded_context?)
       http = !!caps.try(&.mcp_capabilities).try(&.http?)
       server = @mailbox.call { @tools.start(http: http) }
-      session = client.new_session(cwd: @services.files.root, mcp_servers: [server])
+      loadable = !!caps.try(&.load_session?)
+      session = open_session(client, server, loadable)
       provider_mode, session = @adapter.configure(client, session, @mode)
       options = Options.new(session)
-      # Older adapters announce models on session/new only. The pinned ACP
-      # client supports passing the selected model at session creation.
-      if (target = @preferences.model) && !options.model_key && options.model != target && options.models.any?(&.id.==(target))
+      # A legacy model override requires session/new. Never replace a
+      # loaded conversation with a blank session behind its transcript.
+      requested = @preferences
+      if @restore_id && !options.model_key && options.model != requested.model
+        requested = Preferences.new(nil, requested.reasoning)
+      elsif (target = requested.model) && !options.model_key && options.model != target && options.models.any?(&.id.==(target))
         next_session = client.new_session(cwd: @services.files.root, mcp_servers: [server], model: target)
         provider_mode, session = @adapter.configure(client, next_session, @mode)
         options = Options.new(session)
         raise ArgumentError.new("The adapter did not confirm the selected model.") unless options.model == target
       end
-      options, preferences = options.apply(client, session.session_id, provider_mode, @preferences)
+      options, preferences = options.apply(client, session.session_id, provider_mode, requested)
       client.connection.default_timeout = nil
       @mailbox.call do
+        @loadable = loadable
+        @history = @replay.try(&.finish)
+        @replay = nil
         @session_id = session.session_id
         @provider_mode = provider_mode
         @options, @preferences = options, preferences
         @embedded = embedded
         @workshop = true
         session.session_id
+      end
+    end
+
+    private def open_session(client, server, loadable) : P::SessionNewResult
+      if id = @restore_id
+        raise ArgumentError.new("This adapter no longer supports reopening chats.") unless loadable
+        saved = client.load_session(id, cwd: @services.files.root, mcp_servers: [server])
+        P::SessionNewResult.new(id, saved.models, saved.config_options, saved.modes)
+      else
+        client.new_session(cwd: @services.files.root, mcp_servers: [server])
       end
     end
 
@@ -218,8 +249,7 @@ module Garnet::Editor::Agent
     end
 
     private def content(prompt : String, attachment : Attachment?) : Array(P::PromptContent)
-      policy = @mode.plan? ? "Plan is read-only. Inspect and propose changes only. Do not execute commands or make changes." : "Use the provided client tools for changes and commands. Read targets first. Never bypass client permissions."
-      policy += " Prefer Garnet tools for live project files, scene and diagnostics. Open buffers are unsaved drafts. Bash sees saved files." if @workshop
+      policy = Message.policy(@mode.plan?, @workshop)
       blocks = [P::PromptContent.text(policy)]
       if attachment
         attachment.files.each do |path|
@@ -237,7 +267,12 @@ module Garnet::Editor::Agent
     end
 
     private def update(params : P::SessionUpdateParams) : Nil
-      return if @closed || !@session_id || params.session_id != @session_id
+      return if @closed
+      if (replay = @replay) && params.session_id == @restore_id
+        replay.receive(params.update)
+        return
+      end
+      return if !@session_id || params.session_id != @session_id
       data = params.update
       provider_mode = data.current_mode_id || Adapter.mode_option(data.config_options).try(&.current_value)
       if provider_mode && provider_mode != @provider_mode

@@ -49,8 +49,9 @@ module AdapterFixture
       send_update({sessionUpdate: "current_mode_update", currentModeId: "unsafe"})
       return "should be ignored"
     end
-    if question == "edit"
-      answer = mcp(server, "tools/call", {name: "edit_file", arguments: {path: "pilot.cr", old_text: "wave", new_text: "swell"}})
+    if question.in?("edit", "undo edit")
+      before, after = question == "edit" ? {"wave", "swell"} : {"swell", "wave"}
+      answer = mcp(server, "tools/call", {name: "edit_file", arguments: {path: "pilot.cr", old_text: before, new_text: after}})
       answer["content"][0]["text"].as_s
     else
       names = mcp(server, "tools/list", {} of String => String)["tools"].as_a.map(&.["name"].as_s)
@@ -62,7 +63,7 @@ module AdapterFixture
     end
   end
 
-  def self.open_session(msg, kind, id, mode)
+  def self.open_session(msg, kind, id, mode, selected)
     server = msg["params"]["mcpServers"][0]
     mcp(server, "initialize", {protocolVersion: "2025-06-18"})
     if kind == "choices"
@@ -77,7 +78,6 @@ module AdapterFixture
     modes << {id: "plan", name: "Plan"} unless kind == "unsafe"
     state = {sessionId: "first", modes: {currentModeId: mode, availableModes: modes}}
     if kind == "legacy"
-      selected = msg["params"]["model"]?.try(&.as_s?) || "reef"
       available = [{modelId: "reef", name: "Coral Reef"}, {modelId: "tide", name: "High Tide"}]
       reply(id, state.merge({models: {currentModelId: selected, availableModels: available}}))
     else
@@ -103,7 +103,27 @@ module AdapterFixture
 
   def self.handshake(id, kind)
     return if kind == "silent"
-    reply(id, {protocolVersion: 1, agentCapabilities: {promptCapabilities: {embeddedContext: kind != "text"}, mcpCapabilities: {http: kind != "stdio"}}})
+    File.write("agent-started", "yes") if kind == "history"
+    reply(id, {protocolVersion: 1, agentCapabilities: {loadSession: kind == "history", promptCapabilities: {embeddedContext: kind != "text"}, mcpCapabilities: {http: kind != "stdio"}}})
+  end
+
+  def self.load_session(id, params)
+    raise "wrong conversation" unless params["sessionId"] == "first"
+    server = params["mcpServers"][0]
+    mcp(server, "initialize", {protocolVersion: "2025-06-18"})
+    File.write("loaded", params["sessionId"].as_s)
+    send_update({sessionUpdate: "user_message_chunk", content: {type: "text", text: "Use the provided client tools for changes and commands. Read targets first. Never bypass client permissions. Prefer Garnet tools for live project files, scene and diagnostics. Open buffers are unsaved drafts. Bash sees saved files."}})
+    send_update({sessionUpdate: "user_message_chunk", content: {type: "text", text: "Attached boat\nraw attachment text"}})
+    send_update({sessionUpdate: "user_message_chunk", content: {type: "text", text: "Check the "}})
+    send_update({sessionUpdate: "user_message_chunk", content: {type: "text", text: "hull"}})
+    send_update({sessionUpdate: "agent_message_chunk", content: {type: "text", text: "Replay "}})
+    send_update({sessionUpdate: "tool_call", toolCallId: "old", title: "Previous operation", status: "in_progress"})
+    send_update({sessionUpdate: "agent_message_chunk", content: {type: "text", text: "complete"}})
+    modes = [{id: "default", name: "Default"}, {id: "plan", name: "Plan"}]
+    available = [{modelId: "reef", name: "Coral Reef"}, {modelId: "tide", name: "High Tide"}]
+    reply(id, {modes:  {currentModeId: "default", availableModes: modes},
+               models: {currentModelId: "reef", availableModels: available}})
+    server
   end
 
   class Turns
@@ -200,8 +220,10 @@ module AdapterFixture
       when "initialize"
         handshake(id, kind)
       when "session/new"
-        model = msg["params"]["model"]?.try(&.as_s?) || "reef"
-        tools = open_session(msg, kind, id, mode)
+        model = msg["params"].as_h.fetch("model", JSON::Any.new("reef")).as_s
+        tools = open_session(msg, kind, id, mode, model)
+      when "session/load"
+        tools = load_session(id, msg["params"])
       when "session/set_mode"
         mode = msg["params"]["modeId"].as_s
         reply(id, {} of String => String)

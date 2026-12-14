@@ -1,5 +1,5 @@
 module Garnet::Editor::Agent
-  class Sidebar
+  class Conversation
     # Keep decisions out of the scrolling content. Commands and diffs
     # remain inspectable in full even on a short display.
     private def render_review(session : Session, request : Action) : Nil

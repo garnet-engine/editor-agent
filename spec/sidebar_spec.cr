@@ -13,8 +13,8 @@ private class SidebarDriver
   def initialize(@editor)
   end
 
-  def frame
-    @editor.frame(width, height)
+  def frame(delta = 250.milliseconds)
+    @editor.frame(width, height, delta: delta)
   end
 
   def node(name)
@@ -130,7 +130,7 @@ private class SidebarDriver
   end
 end
 
-private def sidebar(*, project = false, kind = "regular", &)
+private def sidebar(*, project = false, kind = "regular", list = false, &)
   previous = %w[GARNET_ACP_COMMAND GARNET_ACP_ARGS GARNET_EDITOR_AGENT].to_h { |key| {key, ENV[key]?} }
   ENV["GARNET_EDITOR_AGENT"] = "1"
   ENV["GARNET_ACP_COMMAND"] = Process.executable_path
@@ -138,6 +138,7 @@ private def sidebar(*, project = false, kind = "regular", &)
   WorkshopFixture.open(project: project) do |editor, root|
     driver = SidebarDriver.new(editor)
     driver.click("toggle")
+    driver.click("new") unless list
     yield driver, root
   end
 ensure
@@ -145,6 +146,285 @@ ensure
 end
 
 describe Garnet::Editor::Agent::Sidebar do
+  it "releases older idle Plan connections and keeps a live queued turn running" do
+    sidebar(kind: "history", list: true) do |driver, root|
+      driver.click("new")
+      driver.send_message("hold")
+      driver.wait("reply")
+      driver.send_message("next")
+      driver.click("back")
+      4.times do |index|
+        driver.click("new")
+        driver.send_message("Check the hull #{index}")
+        driver.wait("new")
+        driver.prompt.replace_all("draft #{index}")
+        driver.click("back")
+      end
+      driver.click("conversation-4")
+      driver.node("queued-0")[UI::Semantics].label.should eq("next")
+      driver.node("reply")[UI::Semantics].label.to_s.should contain("Working on it")
+      driver.click("stop")
+      driver.click("back")
+      driver.click("conversation-1")
+      driver.wait("new")
+      File.exists?(File.join(root, "loaded")).should be_false
+      driver.click("back")
+      driver.click("conversation-4")
+      driver.wait("new")
+      File.exists?(File.join(root, "loaded")).should be_true
+      driver.prompt.text.should eq("draft 0")
+    end
+  end
+
+  it "reopens a saved chat in Plan with its own adapter, without launching anything from the list" do
+    previous = ENV["XDG_CONFIG_HOME"]?
+    config = File.tempname("workshop-chats")
+    ENV["XDG_CONFIG_HOME"] = config
+    sidebar(kind: "history", project: true) do |driver, root|
+      driver.choose_mode("Build")
+      driver.editor.select_node("boat")
+      driver.click("selection")
+      driver.send_message("Check the hull")
+      driver.wait("new")
+      driver.prompt.replace_all("private unsent draft")
+      driver.click("back")
+      marker = File.join(root, "agent-started")
+      File.delete(marker)
+      WorkshopFixture.open(project: true, existing: root) do |second, _|
+        other = SidebarDriver.new(second)
+        other.click("toggle")
+        other.node("conversation-0")[UI::Semantics].label.to_s.should contain("Check the hull")
+        File.exists?(marker).should be_false
+        other.click("conversation-0")
+        other.wait("new")
+        File.read(File.join(root, "loaded")).should eq("first")
+        other.prompt.text.should be_empty
+        other.node("mode")[UI::Semantics].label.to_s.should contain("Plan")
+        other.frame.find(label: "Replay complete").should_not be_empty
+        other.frame.find(label: "Check the hull").should_not be_empty
+        other.frame.accessibility.map(&.label).join.should_not contain("raw attachment text")
+        other.frame.accessibility.map(&.label).join.should_not contain("Previous operation")
+        other.frame.accessibility.map(&.label).join.should_not contain("Never bypass client permissions")
+        other.send_message("continue")
+        other.wait("new")
+        other.node("reply")[UI::Semantics].label.to_s.should contain("plan/1: bash=false")
+        other.click("settings")
+        other.click("forget-chat")
+        other.click("back")
+        other.node("reply")
+      end
+      WorkshopFixture.open(project: true) do |second, _|
+        other = SidebarDriver.new(second)
+        other.click("toggle")
+        other.node("empty")
+      end
+      saved = Dir.glob(File.join(config, "garnet", "agent", "conversations", "*.json")).map { |path| File.read(path) }.join
+      saved.should contain("Check the hull")
+      saved.should_not contain("private unsent draft")
+      saved.should_not contain("boat")
+      saved.should_not contain("bash=")
+      saved.should_not contain(Process.executable_path || fail("missing executable"))
+      driver.click("conversation-0")
+      driver.click("settings")
+      driver.click("forget-chat")
+      driver.click("confirm-forget")
+      driver.node("empty")
+      WorkshopFixture.open(project: true, existing: root) do |second, _|
+        other = SidebarDriver.new(second)
+        other.click("toggle")
+        other.node("empty")
+      end
+    end
+  ensure
+    ENV["XDG_CONFIG_HOME"] = previous
+    FileUtils.rm_rf(config) if config
+  end
+
+  it "keeps the original plan in the list after switching to Build" do
+    sidebar do |driver, _|
+      driver.send_message("Design an island")
+      driver.wait("new")
+      driver.prompt.replace_all("Build it")
+      driver.choose_mode("Build")
+      driver.node("last-plan")
+      driver.prompt.text.should eq("Build it")
+      driver.click("back")
+      driver.node("conversation-0")[UI::Semantics].label.to_s.should contain("Build it")
+      driver.click("conversation-1")
+      driver.node("mode")[UI::Semantics].label.to_s.should contain("Plan")
+      driver.prompt.text.should be_empty
+      driver.node("reply")[UI::Semantics].label.to_s.should contain("Reply plan/1")
+    end
+  end
+
+  it "keeps a warning in view while a background YOLO chat is running" do
+    sidebar do |driver, _|
+      driver.choose_mode("YOLO")
+      driver.click("enable-yolo")
+      driver.send_message("hold")
+      driver.wait("reply")
+      driver.click("back")
+      driver.node("conversation-0")[UI::Semantics].label.to_s.should contain("YOLO")
+      driver.click("new")
+      driver.node("background-yolo")[UI::Semantics].label.to_s.should contain("YOLO")
+      driver.prompt.replace_all("draft")
+      driver.click("back")
+      driver.click("conversation-1")
+      driver.click("stop")
+      driver.click("back")
+      driver.click("conversation-1")
+      driver.frame.find(test_id: "agent:background-yolo").should be_empty
+      driver.prompt.text.should eq("draft")
+    end
+  end
+
+  it "starts with conversations, slides a chat over them and goes back without a blank entry" do
+    sidebar(list: true) do |driver, _|
+      driver.node("conversations")[UI::Semantics].label.should eq("Conversations")
+      driver.node("empty")
+      driver.frame.find(test_id: "agent:prompt").should be_empty
+      driver.click("new")
+      partial = driver.frame(60.milliseconds)
+      partial.find(test_id: "agent:conversations").size.should eq(1)
+      edge = partial.box(partial.find(test_id: "agent:chat").first).x
+      edge.should be > 0
+      edge.should be < 384
+      driver.frame.find(test_id: "agent:conversations").should be_empty
+      driver.bounds("back").x.should be_close(driver.bounds("prompt").x, 1_f32)
+      driver.bounds("back").y.should be < driver.bounds("prompt").y
+      parent = driver.node("chat").parent || fail("missing sidebar parent")
+      parent[UI::Retained]?.should be_nil
+      driver.focused.should eq("agent:prompt")
+      driver.pointer_click(driver.node("back"))
+      partial = driver.frame(70.milliseconds)
+      partial.box(partial.find(test_id: "agent:chat").first).x.should be > 0
+      driver.node("empty")
+      driver.frame.find(test_id: "agent:prompt").should be_empty
+      driver.frame.find(test_id: "agent:conversation-0").should be_empty
+    end
+  end
+
+  it "keeps separate conversations, permissions, models, unsent drafts and attachments" do
+    sidebar(kind: "choices", list: true) do |driver, _|
+      driver.click("new")
+      driver.choose_mode("Build")
+      driver.choose("model", "High Tide")
+      driver.send_message("Check the sails")
+      driver.wait("new")
+      driver.prompt.replace_all("Only change the mast")
+      driver.editor.select_node("boat")
+      driver.click("selection")
+      driver.click("back")
+      driver.node("conversation-0")[UI::Semantics].label.to_s.should contain("Check the sails")
+      driver.click("new")
+      driver.prompt.text.should be_empty
+      driver.node("mode")[UI::Semantics].label.to_s.should contain("Plan")
+      driver.frame.find(test_id: "agent:remove").should be_empty
+      driver.send_message("Inspect the dock")
+      driver.wait("new")
+      driver.node("reply")[UI::Semantics].label.to_s.should contain("plan/1")
+      driver.click("back")
+      driver.node("conversation-0")[UI::Semantics].label.to_s.should contain("Inspect the dock")
+      driver.click("conversation-1")
+      driver.prompt.text.should eq("Only change the mast")
+      driver.node("remove")
+      driver.node("reply")[UI::Semantics].label.should eq("Reply default/1 tide normal")
+      driver.node("mode")[UI::Semantics].label.to_s.should contain("Build")
+      driver.node("model")[UI::Semantics].label.to_s.should contain("High Tide")
+      driver.click("send")
+      driver.wait("new")
+      driver.node("reply")[UI::Semantics].label.should eq("Reply default/2 tide normal")
+    end
+  end
+
+  it "keeps a draft-only conversation and opens a fresh chat for a palette attachment from the list" do
+    sidebar do |driver, _|
+      driver.prompt.replace_all("A draft")
+      driver.click("back")
+      driver.node("conversation-0")[UI::Semantics].label.to_s.should contain("A draft")
+      driver.editor.select_node("boat")
+      driver.editor.run_command("workspace.agent_selection").should be_true
+      driver.node("remove")
+      driver.prompt.text.should be_empty
+      driver.click("back")
+      driver.click("conversation-1")
+      driver.prompt.text.should eq("A draft")
+      driver.frame.find(test_id: "agent:remove").should be_empty
+    end
+  end
+
+  it "lets a background conversation work, queue and steer independently" do
+    sidebar do |driver, root|
+      driver.send_message("hold")
+      driver.wait("reply")
+      driver.send_message("queued turn")
+      driver.click("back")
+      driver.node("conversation-0")[UI::Semantics].label.to_s.should contain("1 queued")
+      driver.click("new")
+      driver.send_message("another topic")
+      driver.wait("new")
+      driver.node("reply")[UI::Semantics].label.to_s.should contain("plan/1")
+      File.exists?(File.join(root, "cancelled")).should be_false
+      driver.click("back")
+      driver.click("conversation-1")
+      driver.node("queued-0")[UI::Semantics].label.should eq("queued turn")
+      driver.click("steer-0")
+      driver.wait("new")
+      driver.node("reply")[UI::Semantics].label.to_s.should contain("plan/2")
+    end
+  end
+
+  it "keeps a pending approval in the right thread, even after visiting another chat" do
+    sidebar do |driver, root|
+      driver.choose_mode("Build")
+      driver.send_message("edit")
+      driver.wait("allow-once")
+      driver.click("back")
+      driver.node("conversation-0")[UI::Semantics].label.to_s.should contain("Approval needed")
+      driver.click("new")
+      driver.prompt.replace_all("other draft")
+      driver.frame.find(test_id: "agent:allow-once").should be_empty
+      driver.node("background-review")[UI::Semantics].label.to_s.should contain("Approval needed")
+      driver.click("back")
+      driver.click("conversation-1")
+      driver.click("deny")
+      driver.wait("reply")
+      File.read(File.join(root, "pilot.cr")).should eq("wave\n")
+      driver.click("back")
+      driver.click("conversation-1")
+      driver.prompt.text.should eq("other draft")
+      driver.frame.find(test_id: "agent:background-review").should be_empty
+    end
+  end
+
+  it "revokes session grants in other conversations for the same adapter" do
+    sidebar do |driver, root|
+      driver.choose_mode("Build")
+      driver.send_message("edit")
+      driver.wait("allow-session")
+      driver.click("allow-session")
+      driver.wait("new")
+      path = File.join(root, "pilot.cr")
+      File.read(path).should eq("swell\n")
+      # The same grant must work before revoke. Edit through the agent
+      # so its stale-file check doesn't reject the subsequent request.
+      driver.send_message("undo edit")
+      driver.wait("new")
+      File.read(path).should eq("wave\n")
+      driver.click("new")
+      driver.click("settings")
+      driver.click("revoke")
+      driver.click("back")
+      driver.click("back")
+      driver.click("conversation-0")
+      driver.send_message("edit")
+      driver.wait("allow-once")
+      driver.click("deny")
+      driver.wait("new")
+      File.read(path).should eq("wave\n")
+    end
+  end
+
   it "shows the active defaults and keeps the next model reachable by keyboard when the menu scrolls" do
     sidebar(kind: "choices") do |driver, _|
       driver.open_picker("model", "Coral Reef")

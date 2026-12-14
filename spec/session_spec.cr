@@ -20,6 +20,24 @@ module SessionFixture
 end
 
 describe A::Session do
+  it "continues a loaded conversation even when a legacy model preference differs" do
+    WorkshopFixture.open do |editor, _|
+      session = A::Session.new(editor, SessionFixture.profile("history"), :plan,
+        preferences: A::Preferences.new("tide"), restore_id: "first")
+      session.connect
+      SessionFixture.pump(session) { !session.busy? }
+      session.error.should be_nil
+      session.take_history.try(&.last.reply).should eq("Replay complete")
+      session.options.try(&.model).should eq("reef")
+      session.preferences.model.should be_nil
+      session.submit("continue")
+      SessionFixture.pump(session) { !session.busy? }
+      session.reply.should contain("plan/1: bash=false")
+    ensure
+      session.try &.close
+    end
+  end
+
   it "closes the session if the adapter changes permission mode while switching models" do
     WorkshopFixture.open do |editor, _|
       session = A::Session.new(editor, SessionFixture.profile("choices"), :plan)

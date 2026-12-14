@@ -1,5 +1,5 @@
 module Garnet::Editor::Agent
-  class Sidebar
+  class Conversation
     private def preferences_for(adapter : Adapter?) : Preferences
       return Preferences.new unless adapter
       saved = @settings["garnet.agent", adapter.key].try(&.as_h?)
@@ -17,11 +17,7 @@ module Garnet::Editor::Agent
 
     private def select_adapter(adapter : Adapter) : Nil
       return if @working || !@queue.empty? || adapter == @adapter
-      reset
-      @last_plan = nil
-      @adapter = adapter
-      @preferences = preferences_for(adapter)
-      @focus_prompt = true
+      reset(:plan, adapter)
       @settings["garnet.agent", "adapter"] = JSON::Any.new(adapter.key)
     end
 
@@ -48,10 +44,7 @@ module Garnet::Editor::Agent
       @focus_prompt = true
       if !options.model_key && requested.model != @preferences.model
         # Adapters with legacy model lists accept a model only at session creation.
-        reset(@mode)
-        adapter = @adapter || return
-        @session = replacement = Session.new(@workspace, adapter, @mode, preferences: requested)
-        replacement.connect
+        reset(@mode, connect: requested)
       else
         session.configure(requested)
       end

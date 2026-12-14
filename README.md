@@ -17,13 +17,13 @@ Hiding the column keeps the conversation running. A new approval brings it back.
    It can also reuse an existing single-package `npx` install of
    `@agentclientprotocol/codex-acp` or `@agentclientprotocol/claude-agent-acp`
    in the user's npm cache. Workshop never runs npm or downloads an adapter.
-3. Run `garnet edit`. Click **Agent**. The permission dropdown beside **Send**
+3. Run `garnet edit`. Click **Agent → New chat**. The dropdown beside **Send**
    starts in **Plan**. Use it to switch to **Build** or **YOLO**. You can
    change modes without losing an unsent draft. For example, select a boat in
    Scenes, click **Selection** and ask “Which system updates this boat during
    Preview?” Choose **Send** to submit the message.
 4. Use **Stop** to cancel the active prompt, pending approvals and running
-   tools. **New chat** clears the conversation and returns to Plan. Switching
+   tools. **New chat** opens a separate conversation in Plan. Switching
    permission modes also opens a fresh session. **Attach → Plan** can carry the
    last Plan reply into Build or YOLO.
 
@@ -42,6 +42,34 @@ Avoid putting credentials in command-line arguments. Only configure trusted
 adapters. A provider may send source and tool results to a remote service.
 Opening the sidebar starts no adapter. **Settings** shows the local executables
 and lets you forget approvals.
+
+## Conversations
+
+The sidebar starts on the project's **Conversations** list. A chat slides
+over the list. **Back** at the top left returns to it. Each conversation
+keeps its own input, attachments, queue, provider process and approvals.
+Empty chats disappear. A draft stays available while Workshop is open.
+The command palette's attachment actions start a draft from the list.
+
+Ongoing work, including YOLO commands, continues when you go back.
+**YOLO running** warns you when another chat can still act automatically.
+The list shows pending approvals and queue counts. A request in another
+chat shows **Approval needed** beside Back. Open that chat to review it.
+
+For ACP v1 adapters offering `loadSession`, Workshop remembers up to 50
+recent conversations per project under `garnet/agent/conversations` in
+the user's configuration directory. Each entry contains a short title from
+the first prompt, an adapter fingerprint and a session ID. Selecting an
+entry after restart calls `session/load` on the matching adapter and
+negotiates Plan again. Earlier messages depend on the provider's history.
+Workshop does not save transcripts, attachment contents, unsent drafts,
+queues or session grants in the index. **Settings → Remove from list**
+closes and forgets a chat locally after confirmation. The provider controls
+its own copy.
+
+Workshop keeps the three most recent idle, reloadable Plan sessions
+connected in the background. Older ones reconnect when you select them.
+This limit never interrupts a running turn, queued work or an approval.
 
 ## Choose an agent, model and reasoning level
 
@@ -78,8 +106,8 @@ Steering does not undo completed edits or commands.
 
 **Stop** pauses the queue. A disconnect, failed interruption or unavailable
 attachment also leaves pending messages in place. Choose **Send now** to
-resume. A closed connection starts a fresh session. The permission dropdown
-is locked while work is running or queued. **New chat** clears the queue.
+resume. The permission dropdown is locked while work is running or queued.
+**New chat** leaves the original queue in its conversation.
 
 ## Permissions
 
@@ -100,7 +128,7 @@ Workshop selects only the adapter's one-time approval option. A provider
 offering only permanent approval gets no grant.
 
 Use **Settings → Forget approvals** to revoke saved and session approvals for
-the selected adapter and project. Durable grants are empty, hashed marker
+the selected adapter across this project's conversations. Durable grants are empty, hashed marker
 files in the user's configuration directory under `garnet/agent/grants`.
 A directory inside the project is ineligible. Plan ignores all grants.
 

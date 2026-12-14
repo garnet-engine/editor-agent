@@ -24,11 +24,11 @@ module WorkshopFixture
       ->(_project : Garnet::Editor::Project) { Garnet::SceneData::Registry.new })
   end
 
-  def self.open(*, project = false, &)
-    path = File.tempname("garnet-acp-workspace")
+  def self.open(*, project = false, existing : String? = nil, &)
+    path = existing || File.tempname("garnet-acp-workspace")
     Dir.mkdir_p(path)
     root = File.realpath(path)
-    File.write(File.join(root, "pilot.cr"), "wave\n")
+    File.write(File.join(root, "pilot.cr"), "wave\n") unless existing
     face = Garnet::Text::HarfBuzzFont.new(Garnet::Content::FileSource.new(HarfBuzz::Testing::SANS))
     font = Garnet::Text::FontFamily.new([face.as(Garnet::Text::Font)])
     session = project_session(root) if project
@@ -38,6 +38,6 @@ module WorkshopFixture
     yield editor, root
   ensure
     editor.try &.close
-    FileUtils.rm_rf(path) if path
+    FileUtils.rm_rf(path) if path && !existing
   end
 end
