@@ -41,6 +41,10 @@ module AdapterFixture
 
   def self.respond(server, question, mode, count, blocks)
     return blocks.to_json if question == "attachment blocks"
+    if question == "look up selected span"
+      answer = mcp(server, "tools/call", {name: "get_profile_span_source", arguments: {} of String => String})
+      return answer["structuredContent"].to_json
+    end
     if question == "stream"
       send_update({sessionUpdate: "tool_call", toolCallId: "one", title: "Read pilot.cr", status: "in_progress"})
       return "\t" + "海" * 24000

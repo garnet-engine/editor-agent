@@ -152,7 +152,7 @@ request. An empty selection prompts you to select something in the current mode.
 | --- | --- | --- | --- |
 | Scenes | Selected scene entities with their components | — | — |
 | Assets | Selected project files and asset metadata | — | — |
-| Profiler | Selected timeline span or GPU pass in the open recording | Open `.gprof` recording and timing overview | — |
+| Profiler | Selected span or GPU pass, timing and matching source in the open recording | Open `.gprof` recording and timing overview | — |
 | Animation | Selected state machine nodes, layer and transitions | Open `.animgraph.json` controller including unsaved edits | — |
 | Code | Selected text | Active buffer including unsaved edits | Active file |
 
@@ -162,6 +162,23 @@ Linked files use ACP resource links. The snapshot is embedded when the agent
 supports it and sent as text otherwise. Linking the open profile in
 `.garnet` grants no additional file tool permissions.
 
+### Investigating a span
+
+Open a recording, click a span and ask in Plan, “Where is this timed, what
+does it do and how unusual is this frame?” **Selection** captures the
+current answer inputs even if you change frames before sending. Without
+an attachment the agent can call `get_profile_span_source` to read the
+visible selection. With a recorded name and optional frame, lane and
+start time or GPU pass index, it can follow up on a different sample.
+
+Source context can include excerpts from open project drafts and local
+Garnet engine code. Each site identifies its origin, relative path,
+line, symbol and matching evidence. Several sites can share a label.
+Treat current code and possible implementations as clues when explaining a
+spike. Only the recorded scopes have measured durations. For example,
+`render.2d` can include the CPU work of expanding nested views. Check
+the paired GPU time before blaming the device.
+
 ## Project and Workshop tools
 
 - `list_files`, `search_files`, `read_file` and `get_diagnostics` include live
@@ -170,8 +187,11 @@ supports it and sent as text otherwise. Linking the open profile in
   paths and symlinks. Text must be UTF-8 and at most 1 MiB. Attachments are
   explicit snapshots of up to 64 KiB. Scans visit up to 8,000 entries and
   return at most 150 matches. Narrow searches by path or glob for large trees.
-- The agent can inspect scene state, nodes, schemas, Preview, assets,
-  documents and the current profiling summary. A separate loopback MCP
+- The agent can inspect scene state, nodes, schemas, Preview, assets and
+  documents. `get_profile_summary`, `get_profile_timeline`,
+  `get_profile_call_tree`, `get_profile_gpu` and `get_profile_span_source`
+  read the open recording or live Preview. Agent tools reject profile
+  paths and cannot open arbitrary engine files. A separate loopback MCP
   endpoint uses a fresh in-memory credential. HTTP-capable agents use it
   directly. For other agents the editor executable relays stdio messages.
   The general Workshop command runner and unrestricted MCP token are excluded.

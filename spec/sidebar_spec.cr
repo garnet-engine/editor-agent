@@ -875,6 +875,47 @@ describe Garnet::Editor::Agent::Sidebar do
     end
   end
 
+  it "sends the selected profile span with the current draft's registration and implementation through ACP" do
+    sidebar(project: true) do |driver, root|
+      editor = driver.editor
+      recorder = Garnet::Editor::Profiler::LiveProfileRecorder.new
+      recorder.record_frame(interval_ms: 16.0, spans: [
+        Garnet::Editor::Profiler::SpanInput.new("harbor.steer", "update", 0.5, 1.5),
+      ])
+      path = File.join(root, "voyage.gprof")
+      recorder.to_session.write(path)
+      editor.set_mode("profiler")
+      mode = editor.plugins.mode("profiler").mode.as(Garnet::Editor::ProfilerMode)
+      mode.open_session(path).should be_true
+      mode.select_frame(0)
+      mode.refresh
+      mode.select_timeline_item(Garnet::Editor::Profiler::TimelineSelection.new(:cpu, "0", "World",
+        "harbor.steer", "update", 0.5, 1.5))
+      file = File.join(root, "pilot.cr")
+      draft = editor.code_pane.open_file(file).as(Garnet::CodeEditor::CodeBuffer)
+      draft.insert(<<-CRYSTAL)
+        world.schedule.add(:update, name: "harbor.steer") { |w, _| steer(w) }
+        def steer(world)
+          adjust_sails(world)
+        end
+
+        CRYSTAL
+      blocks = driver.send_attachment("selection")
+      blocks.map(&.["type"].as_s).should eq(%w[text resource text])
+      context = JSON.parse(blocks[1]["resource"]["text"].as_s)
+      context["span"]["name"].should eq("harbor.steer")
+      context["source"]["matches"][0]["path"].should eq("pilot.cr")
+      context["source"]["matches"][0]["draft"].as_bool.should be_true
+      context["source"]["implementations"][0]["code"].as_s.should contain("adjust_sails(world)")
+      driver.send_message("look up selected span")
+      driver.wait("new")
+      lookup = JSON.parse(driver.node("reply")[UI::Semantics].label.to_s.lchop("Reply "))
+      lookup.should eq(context)
+      blocks[0]["text"].as_s.should contain("get_profile_span_source")
+      File.read(file).should eq("wave\n")
+    end
+  end
+
   it "sends the asset file, controller or state node visible in the active view through ACP" do
     sidebar(project: true) do |driver, root|
       editor = driver.editor

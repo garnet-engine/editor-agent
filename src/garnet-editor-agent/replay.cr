@@ -2,9 +2,11 @@ require "acp"
 
 module Garnet::Editor::Agent
   record Message, prompt : String, reply : String, attachment : String? = nil do
-    PLAN  = "Plan is read-only. Inspect and propose changes only. Do not execute commands or make changes."
-    WRITE = "Use the provided client tools for changes and commands. Read targets first. Never bypass client permissions."
-    TOOLS = " Prefer Garnet tools for live project files, scene and diagnostics. Open buffers are unsaved drafts. Bash sees saved files."
+    PLAN     = "Plan is read-only. Inspect and propose changes only. Do not execute commands or make changes."
+    WRITE    = "Use the provided client tools for changes and commands. Read targets first. Never bypass client permissions."
+    TOOLS    = " Prefer Garnet tools for live project files, scene and diagnostics. Open buffers are unsaved drafts. Bash sees saved files."
+    PROFILER = " For profiler questions, start with the attached span or call get_profile_span_source with no arguments for the visible selection. " \
+               "Pass a recorded name for other spans. Check the timeline and call tree for measured costs. Cite file and line, distinguish possible code paths from measurements, and flag ambiguous matches."
 
     def self.policy(plan : Bool, workshop : Bool) : String
       prompt = plan ? PLAN : WRITE
@@ -38,7 +40,7 @@ module Garnet::Editor::Agent
     private def user_chunk(text : String) : Nil
       if @prompt.size == 0 && !@after_policy && !@context
         if prefix = {Message::PLAN, Message::WRITE}.find { |value| text.starts_with?(value) }
-          text = text.lchop(prefix).lchop(Message::TOOLS).lstrip
+          text = text.lchop(prefix).lchop(Message::TOOLS).lchop(Message::PROFILER).lstrip
           @after_policy = text.empty?
           return if @after_policy
         end
