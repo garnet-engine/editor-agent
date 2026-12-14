@@ -94,7 +94,9 @@ or messages are queued, the dropdowns stay visible and locked.
 
 ## Follow-up messages
 
+Press **Enter** to send a message or **Shift+Enter** to insert a line break.
 The message box stays open during a prompt, including Build approvals.
+While the agent works, **Enter** queues the message.
 **Queue** saves the message and its attachment together. Follow-ups run in
 order as each response finishes. You can keep typing, remove a queued item
 or switch Workshop views without changing what you queued.

@@ -42,6 +42,11 @@ private class SidebarDriver
     @router.text_input(text).should be_true
   end
 
+  def press_enter(*, shift = false)
+    @router.present(frame)
+    @router.text_command(:newline, extend_selection: shift).should be_true
+  end
+
   def scroll_queue_up(name)
     box = bounds(name)
     @router.present(frame)
@@ -1049,6 +1054,46 @@ describe Garnet::Editor::Agent::Sidebar do
       driver.click("send")
       driver.wait("reply")
       driver.node("reply")[UI::Semantics].label.to_s.should contain("bash=false wave")
+    end
+  end
+
+  it "sends on Enter and preserves both pasted and Shift+Enter line breaks" do
+    sidebar do |driver, root|
+      log = File.join(root, "record-prompts")
+      File.write(log, "")
+      driver.type_text("one\ntwo")
+      driver.press_enter(shift: true)
+      driver.type_text("three")
+      driver.prompt.text.should eq("one\ntwo\nthree")
+      File.read(log).should be_empty
+      driver.press_enter
+      driver.prompt.text.should be_empty
+      driver.wait("new")
+      driver.focused.should eq("agent:prompt")
+      driver.press_enter
+      driver.frame.find(test_id: "agent:error").should be_empty
+      File.read_lines(log).map { |line| JSON.parse(line)["question"].as_s }.should eq(["one\ntwo\nthree"])
+    end
+  end
+
+  it "queues Enter while a reply streams and keeps the draft editable with Shift+Enter" do
+    sidebar do |driver, root|
+      log = File.join(root, "record-prompts")
+      File.write(log, "")
+      driver.send_message("hold")
+      driver.wait("reply")
+      driver.type_text("go west")
+      driver.prompt.select(2, 3)
+      driver.press_enter(shift: true)
+      driver.prompt.text.should eq("go\nwest")
+      driver.press_enter
+      driver.node("queued-0")[UI::Semantics].label.should eq("go\nwest")
+      driver.focused.should eq("agent:prompt")
+      driver.press_enter
+      driver.frame.find(test_id: "agent:queued-1").should be_empty
+      driver.click("steer-0")
+      driver.wait("new")
+      File.read_lines(log).map { |line| JSON.parse(line)["question"].as_s }.should eq(["hold", "go\nwest"])
     end
   end
 
