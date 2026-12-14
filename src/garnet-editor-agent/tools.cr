@@ -1,6 +1,7 @@
 require "./stdio"
 require "garnet-scene-data/editor/workspace"
 require "./services"
+require "./replay"
 
 module Garnet::Editor::Agent
   # A separate, short-lived MCP server. Never hand the adapter the general
@@ -10,7 +11,8 @@ module Garnet::Editor::Agent
     alias Reply = MCP::Reply
     alias Answer = Proc(Reply, Nil)
     READS = %w[get_state get_scene get_schema find_nodes get_preview list_assets find_assets
-      get_asset list_documents get_document get_document_schema get_profile_summary]
+      get_asset list_documents get_document get_document_schema get_profile_summary get_profile_timeline
+      get_profile_call_tree get_profile_gpu get_profile_span_source]
     EDITS = %w[apply_operations apply_document_operations]
 
     getter entries = [] of MCP::Tool
@@ -31,7 +33,7 @@ module Garnet::Editor::Agent
 
     def start(*, http = true) : ACP::MCPServerConfig
       server = MCP::Server.new(@entries, server_name: "garnet-workshop",
-        instructions: "Use these project tools for live drafts and editor state. Read before editing. Open files remain unsaved. Pass the current revision for Workshop edits.")
+        instructions: "Use these project tools for live drafts and editor state. Read before editing. Open files remain unsaved. Pass the current revision for Workshop edits." + Message::PROFILER)
       url = server.start
       @server = server
       return Stdio.config(url, server.token) unless http
@@ -137,8 +139,14 @@ module Garnet::Editor::Agent
     end
 
     private def register_read(tool : MCP::Tool) : Nil
-      register(tool.name, tool.description, tool.input_schema) do |args, reply, _|
-        if tool.name == "get_profile_summary" && args.has_key?("path")
+      profile = tool.name.starts_with?("get_profile_")
+      schema = tool.input_schema
+      if profile
+        schema = JSON.parse(schema.to_json)
+        schema["properties"].as_h.delete("path")
+      end
+      register(tool.name, tool.description, schema) do |args, reply, _|
+        if profile && args.has_key?("path")
           raise ArgumentError.new("Only the currently open profile is available")
         end
         tool.run.call(args, reply)

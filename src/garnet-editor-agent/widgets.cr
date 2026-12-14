@@ -167,6 +167,9 @@ module Garnet::Editor::Agent
         height: L::Length.points(76_f32), min_width: 0_f32, padding: 8_f32, shrink: 0_f32),
         background: @workspace.view.theme.color(:background), rounded_clip: false))
       field << U::Semantics.new(:text_field, "Message the agent", test_id: "agent:prompt")
+      field << U::SubmitOnEnter.new do
+        dispatch { submit } unless @input.buffer.text.blank?
+      end
       interaction = field[U::Interactive].state
       interaction.on(:pointer_down) { @pending_menu = nil }
       field << U::Bind.apply(-> { interaction.focused? }, -> { interaction.revision }) do |node, focused|

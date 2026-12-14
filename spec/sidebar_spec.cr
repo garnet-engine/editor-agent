@@ -42,6 +42,11 @@ private class SidebarDriver
     @router.text_input(text).should be_true
   end
 
+  def press_enter(*, shift = false)
+    @router.present(frame)
+    @router.text_command(:newline, extend_selection: shift).should be_true
+  end
+
   def scroll_queue_up(name)
     box = bounds(name)
     @router.present(frame)
@@ -200,7 +205,8 @@ describe Garnet::Editor::Agent::Sidebar do
         File.read(File.join(root, "loaded")).should eq("first")
         other.prompt.text.should be_empty
         other.node("mode")[UI::Semantics].label.to_s.should contain("Plan")
-        other.frame.find(label: "Replay complete").should_not be_empty
+        replay = other.frame.find(label: "Replay complete").first
+        replay[UI::RichCaption].label.spans.first.style.bold?.should be_true
         other.frame.find(label: "Check the hull").should_not be_empty
         other.frame.accessibility.map(&.label).join.should_not contain("raw attachment text")
         other.frame.accessibility.map(&.label).join.should_not contain("Previous operation")
@@ -875,6 +881,47 @@ describe Garnet::Editor::Agent::Sidebar do
     end
   end
 
+  it "sends the selected profile span with the current draft's registration and implementation through ACP" do
+    sidebar(project: true) do |driver, root|
+      editor = driver.editor
+      recorder = Garnet::Editor::Profiler::LiveProfileRecorder.new
+      recorder.record_frame(interval_ms: 16.0, spans: [
+        Garnet::Editor::Profiler::SpanInput.new("harbor.steer", "update", 0.5, 1.5),
+      ])
+      path = File.join(root, "voyage.gprof")
+      recorder.to_session.write(path)
+      editor.set_mode("profiler")
+      mode = editor.plugins.mode("profiler").mode.as(Garnet::Editor::ProfilerMode)
+      mode.open_session(path).should be_true
+      mode.select_frame(0)
+      mode.refresh
+      mode.select_timeline_item(Garnet::Editor::Profiler::TimelineSelection.new(:cpu, "0", "World",
+        "harbor.steer", "update", 0.5, 1.5))
+      file = File.join(root, "pilot.cr")
+      draft = editor.code_pane.open_file(file).as(Garnet::CodeEditor::CodeBuffer)
+      draft.insert(<<-CRYSTAL)
+        world.schedule.add(:update, name: "harbor.steer") { |w, _| steer(w) }
+        def steer(world)
+          adjust_sails(world)
+        end
+
+        CRYSTAL
+      blocks = driver.send_attachment("selection")
+      blocks.map(&.["type"].as_s).should eq(%w[text resource text])
+      context = JSON.parse(blocks[1]["resource"]["text"].as_s)
+      context["span"]["name"].should eq("harbor.steer")
+      context["source"]["matches"][0]["path"].should eq("pilot.cr")
+      context["source"]["matches"][0]["draft"].as_bool.should be_true
+      context["source"]["implementations"][0]["code"].as_s.should contain("adjust_sails(world)")
+      driver.send_message("look up selected span")
+      driver.wait("new")
+      lookup = JSON.parse(driver.node("reply")[UI::Semantics].label.to_s.lchop("Reply "))
+      lookup.should eq(context)
+      blocks[0]["text"].as_s.should contain("get_profile_span_source")
+      File.read(file).should eq("wave\n")
+    end
+  end
+
   it "sends the asset file, controller or state node visible in the active view through ACP" do
     sidebar(project: true) do |driver, root|
       editor = driver.editor
@@ -1011,6 +1058,65 @@ describe Garnet::Editor::Agent::Sidebar do
     end
   end
 
+  it "renders Markdown in the active reply and earlier turns without changing the original message" do
+    sidebar do |driver, _|
+      driver.send_message("markdown")
+      driver.wait("new")
+      driver.node("reply")[UI::Semantics].label.to_s.should contain("**CPU** and `GPU`")
+      current = driver.frame
+      current.find(role: :table).size.should eq(1)
+      current.find(role: :cell, label: "water").size.should eq(1)
+      current.find(label: "Timing").first[UI::RichCaption].label.spans.first.style.bold?.should be_true
+      current.find(label: "CPU and GPU").first[UI::RichCaption].label.spans.first.style.bold?.should be_true
+      code = current.find(label: "class Boat\nend").first[UI::RichCaption].label
+      code.spans.first.style.color.should eq(driver.editor.code_pane.editor.theme.color_for("keyword"))
+      driver.send_message("next")
+      driver.wait("new")
+      driver.frame.find(role: :table).size.should eq(1)
+      driver.frame.find(label: "class Boat\nend").size.should eq(1)
+    end
+  end
+
+  it "sends on Enter and preserves both pasted and Shift+Enter line breaks" do
+    sidebar do |driver, root|
+      log = File.join(root, "record-prompts")
+      File.write(log, "")
+      driver.type_text("one\ntwo")
+      driver.press_enter(shift: true)
+      driver.type_text("three")
+      driver.prompt.text.should eq("one\ntwo\nthree")
+      File.read(log).should be_empty
+      driver.press_enter
+      driver.prompt.text.should be_empty
+      driver.wait("new")
+      driver.focused.should eq("agent:prompt")
+      driver.press_enter
+      driver.frame.find(test_id: "agent:error").should be_empty
+      File.read_lines(log).map { |line| JSON.parse(line)["question"].as_s }.should eq(["one\ntwo\nthree"])
+    end
+  end
+
+  it "queues Enter while a reply streams and keeps the draft editable with Shift+Enter" do
+    sidebar do |driver, root|
+      log = File.join(root, "record-prompts")
+      File.write(log, "")
+      driver.send_message("hold")
+      driver.wait("reply")
+      driver.type_text("go west")
+      driver.prompt.select(2, 3)
+      driver.press_enter(shift: true)
+      driver.prompt.text.should eq("go\nwest")
+      driver.press_enter
+      driver.node("queued-0")[UI::Semantics].label.should eq("go\nwest")
+      driver.focused.should eq("agent:prompt")
+      driver.press_enter
+      driver.frame.find(test_id: "agent:queued-1").should be_empty
+      driver.click("steer-0")
+      driver.wait("new")
+      File.read_lines(log).map { |line| JSON.parse(line)["question"].as_s }.should eq(["hold", "go\nwest"])
+    end
+  end
+
   it "focuses the composer on explicit open or attachment, without submitting the draft" do
     sidebar do |driver, root|
       driver.focused.should eq("agent:prompt")
@@ -1044,17 +1150,50 @@ describe Garnet::Editor::Agent::Sidebar do
     end
   end
 
+  it "keeps the scene inspector inside the app when opening the agent with saved proportional docks" do
+    sidebar do |driver, _|
+      driver.width = 1800_f32
+      driver.click("toggle")
+      editor = driver.editor
+      editor.set_mode("scenes")
+      editor.docks.restore(UI::DockSplitState.new(
+        UI::DockStackState.new([:hierarchy], :hierarchy),
+        UI::DockSplitState.new(
+          UI::DockSplitState.new(
+            UI::DockStackState.new([:scene, :game], :scene),
+            UI::DockStackState.new([:palette, :project, :console, :diagnostics, :runtime], :palette, collapsed: true),
+            0.86_f32, vertical: true),
+          UI::DockStackState.new([:inspector], :inspector), 0.775_f32),
+        0.114_f32))
+      driver.frame.find(test_id: "toggle:inspector").size.should eq(1)
+      driver.click("toggle")
+      [1800_f32, 1440_f32, 1200_f32, 1800_f32].each do |width|
+        driver.width = width
+        current = driver.frame
+        panel = current.elements.find! { |e| e[1] == "agent:sidebar" }.last
+        toggle = current.accessibility.find { |node| node.test_id == "toggle:inspector" } || fail("Inspector was clipped at #{width}")
+        (toggle.bounds.x + toggle.bounds.width).should be_close(panel.x - 9, 1)
+      end
+    end
+  end
+
   it "reserves a separate column in all modes, preserving the Plan draft when hidden" do
     sidebar do |driver, _|
       driver.node("mode")[UI::Semantics].label.to_s.should contain("Plan")
       driver.prompt.replace_all("Check this draft")
       driver.editor.plugins.modes.each do |info|
         driver.editor.set_mode(info.id)
-        current = driver.frame
-        panel = current.elements.find! { |e| e[1] == "agent:sidebar" }.last
-        content = current.elements.find! { |e| e[1] == "mode:#{info.id}" }.last
-        (content.x + content.width).should be <= panel.x
-        panel.width.should be > 260_f32
+        [1440_f32, 1080_f32, 1800_f32].each do |width|
+          driver.width = width
+          current = driver.frame
+          panel = current.elements.find! { |e| e[1] == "agent:sidebar" }.last
+          mode = current.elements.find! { |e| e[1] == "mode:#{info.id}" }.first
+          # Frame#elements clips visible bounds. Check the underlying flex
+          # boxes too, so a cropped full-width mode can't pass the test.
+          current.box(mode).width.should be_close(panel.x - 6, 1)
+          (panel.x + panel.width).should be_close(width, 1)
+          panel.width.should be > 260_f32
+        end
         driver.prompt.text.should eq("Check this draft")
       end
       driver.click("toggle")

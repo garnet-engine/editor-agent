@@ -3,7 +3,9 @@
 An optional [Agent Client Protocol](https://agentclientprotocol.com/) client for
 Workshop. Click the **Agent** robot at the far right of the top bar or press
 **Cmd/Ctrl + Shift + A** to toggle a resizable column beside the current mode.
-The robot fills with the theme's accent color while the sidebar is open.
+The active mode lays out its docks in the space left of the divider, even
+when a saved layout uses proportional widths. The robot fills with the
+theme's accent color while the sidebar is open.
 Switch between Scenes, Assets, Animation, Code,
 Profiler and project modes without losing the chat, draft or pending review.
 Hiding the column keeps the conversation running. A new approval brings it back.
@@ -92,9 +94,28 @@ reasoning overrides per adapter in `.garnet/settings.json`. It checks saved
 IDs against the available choices on connection. While a request is active
 or messages are queued, the dropdowns stay visible and locked.
 
+## Reading replies
+
+Agent opens beside the active mode. Drag the divider to change its width.
+The mode's own dock layout resizes with the remaining space, including when
+you restore a saved scene layout.
+
+Live and restored replies render as Markdown blocks. Workshop keeps completed
+blocks in place as the agent streams. Click a table heading to sort. Fenced
+code uses the Code pane's syntax theme and language aliases. An unknown or
+missing language displays as plain code. Rendering never executes HTML or
+fetches remote images.
+
+Click a Crystal source citation in a paragraph, such as
+`[pilot.cr](src/pilot.cr#L12)`, to jump to that line in Code. Workshop
+accepts visible project files and local Garnet shard sources. External
+links stay in the chat.
+
 ## Follow-up messages
 
+Press **Enter** to send a message or **Shift+Enter** to insert a line break.
 The message box stays open during a prompt, including Build approvals.
+While the agent works, **Enter** queues the message.
 **Queue** saves the message and its attachment together. Follow-ups run in
 order as each response finishes. You can keep typing, remove a queued item
 or switch Workshop views without changing what you queued.
@@ -152,7 +173,7 @@ request. An empty selection prompts you to select something in the current mode.
 | --- | --- | --- | --- |
 | Scenes | Selected scene entities with their components | — | — |
 | Assets | Selected project files and asset metadata | — | — |
-| Profiler | Selected timeline span or GPU pass in the open recording | Open `.gprof` recording and timing overview | — |
+| Profiler | Selected span or GPU pass, timing and matching source in the open recording | Open `.gprof` recording and timing overview | — |
 | Animation | Selected state machine nodes, layer and transitions | Open `.animgraph.json` controller including unsaved edits | — |
 | Code | Selected text | Active buffer including unsaved edits | Active file |
 
@@ -162,6 +183,23 @@ Linked files use ACP resource links. The snapshot is embedded when the agent
 supports it and sent as text otherwise. Linking the open profile in
 `.garnet` grants no additional file tool permissions.
 
+### Investigating a span
+
+Open a recording, click a span and ask in Plan, “Where is this timed, what
+does it do and how unusual is this frame?” **Selection** captures the
+current answer inputs even if you change frames before sending. Without
+an attachment the agent can call `get_profile_span_source` to read the
+visible selection. With a recorded name and optional frame, lane and
+start time or GPU pass index, it can follow up on a different sample.
+
+Source context can include excerpts from open project drafts and local
+Garnet engine code. Each site identifies its origin, relative path,
+line, symbol and matching evidence. Several sites can share a label.
+Treat current code and possible implementations as clues when explaining a
+spike. Only the recorded scopes have measured durations. For example,
+`render.2d` can include the CPU work of expanding nested views. Check
+the paired GPU time before blaming the device.
+
 ## Project and Workshop tools
 
 - `list_files`, `search_files`, `read_file` and `get_diagnostics` include live
@@ -170,8 +208,11 @@ supports it and sent as text otherwise. Linking the open profile in
   paths and symlinks. Text must be UTF-8 and at most 1 MiB. Attachments are
   explicit snapshots of up to 64 KiB. Scans visit up to 8,000 entries and
   return at most 150 matches. Narrow searches by path or glob for large trees.
-- The agent can inspect scene state, nodes, schemas, Preview, assets,
-  documents and the current profiling summary. A separate loopback MCP
+- The agent can inspect scene state, nodes, schemas, Preview, assets and
+  documents. `get_profile_summary`, `get_profile_timeline`,
+  `get_profile_call_tree`, `get_profile_gpu` and `get_profile_span_source`
+  read the open recording or live Preview. Agent tools reject profile
+  paths and cannot open arbitrary engine files. A separate loopback MCP
   endpoint uses a fresh in-memory credential. HTTP-capable agents use it
   directly. For other agents the editor executable relays stdio messages.
   The general Workshop command runner and unrestricted MCP token are excluded.

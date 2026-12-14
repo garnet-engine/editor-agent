@@ -41,6 +41,13 @@ module AdapterFixture
 
   def self.respond(server, question, mode, count, blocks)
     return blocks.to_json if question == "attachment blocks"
+    if question == "markdown"
+      return "\n\n## Timing\n\n**CPU** and `GPU`\n\n| Pass | Time |\n|---|---:|\n| water | 4 ms |\n\n```crystal\nclass Boat\nend\n```"
+    end
+    if question == "look up selected span"
+      answer = mcp(server, "tools/call", {name: "get_profile_span_source", arguments: {} of String => String})
+      return answer["structuredContent"].to_json
+    end
     if question == "stream"
       send_update({sessionUpdate: "tool_call", toolCallId: "one", title: "Read pilot.cr", status: "in_progress"})
       return "\t" + "海" * 24000
@@ -116,9 +123,9 @@ module AdapterFixture
     send_update({sessionUpdate: "user_message_chunk", content: {type: "text", text: "Attached boat\nraw attachment text"}})
     send_update({sessionUpdate: "user_message_chunk", content: {type: "text", text: "Check the "}})
     send_update({sessionUpdate: "user_message_chunk", content: {type: "text", text: "hull"}})
-    send_update({sessionUpdate: "agent_message_chunk", content: {type: "text", text: "Replay "}})
+    send_update({sessionUpdate: "agent_message_chunk", content: {type: "text", text: "**Replay "}})
     send_update({sessionUpdate: "tool_call", toolCallId: "old", title: "Previous operation", status: "in_progress"})
-    send_update({sessionUpdate: "agent_message_chunk", content: {type: "text", text: "complete"}})
+    send_update({sessionUpdate: "agent_message_chunk", content: {type: "text", text: "complete**"}})
     modes = [{id: "default", name: "Default"}, {id: "plan", name: "Plan"}]
     available = [{modelId: "reef", name: "Coral Reef"}, {modelId: "tide", name: "High Tide"}]
     reply(id, {modes:  {currentModeId: "default", availableModes: modes},

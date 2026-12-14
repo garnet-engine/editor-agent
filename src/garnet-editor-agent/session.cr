@@ -250,6 +250,7 @@ module Garnet::Editor::Agent
 
     private def content(prompt : String, attachment : Attachment?) : Array(P::PromptContent)
       policy = Message.policy(@mode.plan?, @workshop)
+      policy += Message::PROFILER if @workshop && @workspace.mode == "profiler"
       blocks = [P::PromptContent.text(policy)]
       if attachment
         attachment.files.each do |path|

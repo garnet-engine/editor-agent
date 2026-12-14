@@ -17,6 +17,9 @@ dependencies:
   garnet-ui:
     github: garnet-engine/ui
     branch: main
+  tree-sitter:
+    github: garnet-engine/tree-sitter.cr
+    branch: main
 
 development_dependencies:
   garnet-text-harfbuzz:

@@ -91,6 +91,14 @@ describe A::Tools do
     with_tools(A::Mode::Plan) do |tools, services, editor, _|
       names = tools.entries.map(&.name)
       %w[list_files read_file search_files get_state get_scene find_nodes get_preview get_diagnostics].each { |name| names.should contain(name) }
+      %w[get_profile_summary get_profile_timeline get_profile_call_tree get_profile_gpu get_profile_span_source].each do |name|
+        names.should contain(name)
+        entry = tools.entries.find!(&.name.==(name))
+        entry.input_schema["properties"].as_h.has_key?("path").should be_false
+        denied = use_tool(tools, services, name, %({"path":"outside.gprof", "name":"game.ai"}))
+        denied.error.should be_true
+        denied.content.first["text"].as_s.should contain("currently open profile")
+      end
       %w[run_command start_preview apply_operations write_file edit_file bash save_document select].each { |name| names.should_not contain(name) }
       state = use_tool(tools, services, "get_state")
       state.structured.try(&.["mode"].as_s).should eq(editor.mode)
@@ -98,6 +106,21 @@ describe A::Tools do
       use_tool(tools, services, "search_files", %({"query":"wave"}), jobs: editor.mode_context.jobs).content.first["text"].as_s.should contain("pilot.cr")
       services.finish_turn
       use_tool(tools, services, "get_scene").error.should be_true
+    end
+  end
+
+  it "lets Plan investigate only recorded names and leaves the general Workshop schema intact" do
+    with_tools(A::Mode::Plan) do |tools, services, editor, root|
+      File.write(File.join(root, "pilot.cr"), %(world.schedule.add(:update, name: "pilot.turn") { |w, _| turn(w) }))
+      editor.live_profiler.record
+      editor.live_profiler.record_frame(interval_ms: 18.0, spans: [
+        Garnet::Editor::Profiler::SpanInput.new("pilot.turn", "update", 1.0, 3.0),
+      ])
+      span = use_tool(tools, services, "get_profile_span_source", %({"name":"pilot.turn", "frame":0}))
+      span.error.should be_false
+      span.structured.try(&.["source"]["matches"][0]["path"]).should eq("pilot.cr")
+      use_tool(tools, services, "get_profile_span_source", %({"name":"host.layout"})).error.should be_true
+      editor.mcp_tools.find!(&.name.==("get_profile_summary")).input_schema["properties"].as_h.has_key?("path").should be_true
     end
   end
 
