@@ -205,7 +205,8 @@ describe Garnet::Editor::Agent::Sidebar do
         File.read(File.join(root, "loaded")).should eq("first")
         other.prompt.text.should be_empty
         other.node("mode")[UI::Semantics].label.to_s.should contain("Plan")
-        other.frame.find(label: "Replay complete").should_not be_empty
+        replay = other.frame.find(label: "Replay complete").first
+        replay[UI::RichCaption].label.spans.first.style.bold?.should be_true
         other.frame.find(label: "Check the hull").should_not be_empty
         other.frame.accessibility.map(&.label).join.should_not contain("raw attachment text")
         other.frame.accessibility.map(&.label).join.should_not contain("Previous operation")
@@ -1054,6 +1055,25 @@ describe Garnet::Editor::Agent::Sidebar do
       driver.click("send")
       driver.wait("reply")
       driver.node("reply")[UI::Semantics].label.to_s.should contain("bash=false wave")
+    end
+  end
+
+  it "renders Markdown in the active reply and earlier turns without changing the original message" do
+    sidebar do |driver, _|
+      driver.send_message("markdown")
+      driver.wait("new")
+      driver.node("reply")[UI::Semantics].label.to_s.should contain("**CPU** and `GPU`")
+      current = driver.frame
+      current.find(role: :table).size.should eq(1)
+      current.find(role: :cell, label: "water").size.should eq(1)
+      current.find(label: "Timing").first[UI::RichCaption].label.spans.first.style.bold?.should be_true
+      current.find(label: "CPU and GPU").first[UI::RichCaption].label.spans.first.style.bold?.should be_true
+      code = current.find(label: "class Boat\nend").first[UI::RichCaption].label
+      code.spans.first.style.color.should eq(driver.editor.code_pane.editor.theme.color_for("keyword"))
+      driver.send_message("next")
+      driver.wait("new")
+      driver.frame.find(role: :table).size.should eq(1)
+      driver.frame.find(label: "class Boat\nend").size.should eq(1)
     end
   end
 

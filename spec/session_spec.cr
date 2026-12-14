@@ -27,7 +27,7 @@ describe A::Session do
       session.connect
       SessionFixture.pump(session) { !session.busy? }
       session.error.should be_nil
-      session.take_history.try(&.last.reply).should eq("Replay complete")
+      session.take_history.try(&.last.reply).should eq("**Replay complete**")
       session.options.try(&.model).should eq("reef")
       session.preferences.model.should be_nil
       session.submit("continue")

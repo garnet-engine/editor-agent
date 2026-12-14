@@ -1,5 +1,6 @@
 require "./session"
 require "./widgets"
+require "./markdown"
 
 module Garnet::Editor::Agent
   # One conversation owns its composer, pending turns and ACP process.
@@ -36,6 +37,7 @@ module Garnet::Editor::Agent
     @root : String
     @chat : Entity?
     @live : Entity?
+    @reply_view : Markdown?
     @composer : Entity?
     @menus = {} of String => Entity
     @pending_menu : Tuple(String, UInt64)?
@@ -107,6 +109,7 @@ module Garnet::Editor::Agent
       @pending_menu = nil
       clear_menus
       @composer = @attachment_row = @chat = @live = nil
+      @reply_view = nil
     end
 
     def empty? : Bool
@@ -363,6 +366,7 @@ module Garnet::Editor::Agent
       @entity.children.to_a.each &.kill!
       @chat = nil
       @live = nil
+      @reply_view = nil
       @attachment_row = nil
       request = session.try(&.permissions.pending)
       render_title(request)
@@ -578,6 +582,7 @@ module Garnet::Editor::Agent
     end
 
     private def render_transcript(view : Entity) : Nil
+      @reply_view = nil
       position = view[U::Scroll].position
       follow = position.offset + 12_f32 >= (@workspace.view.frame.try(&.scroll_limit(view)) || 0_f32)
       view.children.to_a.each &.kill!
@@ -589,7 +594,11 @@ module Garnet::Editor::Agent
       end
       @history.each do |message|
         view << user_message(message.prompt, message.attachment) unless message.prompt.empty?
-        view << paragraph(message.reply) unless message.reply.empty?
+        unless message.reply.empty?
+          reply = Markdown.new(@workspace)
+          reply.update(message.reply)
+          view << reply.entity
+        end
       end
       if (session = @session) && (prompt = @prompt)
         render_messages(view, session, prompt)
@@ -631,6 +640,7 @@ module Garnet::Editor::Agent
       live = @live || return
       position = view[U::Scroll].position
       follow = position.offset + 12_f32 >= (@workspace.view.frame.try(&.scroll_limit(view)) || 0_f32)
+      @reply_view.try { |reply| live.delete(reply.entity) }
       live.children.to_a.each &.kill!
       render_reply(live, session)
       @seen = session.revision
@@ -641,7 +651,9 @@ module Garnet::Editor::Agent
     private def render_reply(view : Entity, session : Session) : Nil
       session.events.last(6).each { |event| view << paragraph(event, :muted, size: 12_f32) }
       unless session.reply.empty?
-        view << paragraph(session.reply, id: "reply", size: 14_f32)
+        reply = @reply_view ||= Markdown.new(@workspace, live: true)
+        reply.update(session.reply)
+        view << reply.entity
       end
       if error = session.error
         view << paragraph(error, :destructive, id: "error")

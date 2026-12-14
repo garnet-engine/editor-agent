@@ -94,6 +94,23 @@ reasoning overrides per adapter in `.garnet/settings.json`. It checks saved
 IDs against the available choices on connection. While a request is active
 or messages are queued, the dropdowns stay visible and locked.
 
+## Reading replies
+
+Agent opens beside the active mode. Drag the divider to change its width.
+The mode's own dock layout resizes with the remaining space, including when
+you restore a saved scene layout.
+
+Live and restored replies render as Markdown blocks. Workshop keeps completed
+blocks in place as the agent streams. Click a table heading to sort. Fenced
+code uses the Code pane's syntax theme and language aliases. An unknown or
+missing language displays as plain code. Rendering never executes HTML or
+fetches remote images.
+
+Click a Crystal source citation in a paragraph, such as
+`[pilot.cr](src/pilot.cr#L12)`, to jump to that line in Code. Workshop
+accepts visible project files and local Garnet shard sources. External
+links stay in the chat.
+
 ## Follow-up messages
 
 Press **Enter** to send a message or **Shift+Enter** to insert a line break.
