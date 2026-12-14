@@ -178,7 +178,7 @@ describe Garnet::Editor::Agent::Sidebar do
 
   it "reopens a saved chat in Plan with its own adapter, without launching anything from the list" do
     previous = ENV["XDG_CONFIG_HOME"]?
-    config = File.tempname("workshop-chats")
+    config = File.tempname("workshop-chats[1]")
     ENV["XDG_CONFIG_HOME"] = config
     sidebar(kind: "history", project: true) do |driver, root|
       driver.choose_mode("Build")
@@ -218,7 +218,7 @@ describe Garnet::Editor::Agent::Sidebar do
         other.click("toggle")
         other.node("empty")
       end
-      saved = Dir.glob(File.join(config, "garnet", "agent", "conversations", "*.json")).map { |path| File.read(path) }.join
+      saved = File.read(ChatIndexFixture.only_file(config))
       saved.should contain("Check the hull")
       saved.should_not contain("private unsent draft")
       saved.should_not contain("boat")

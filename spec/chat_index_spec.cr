@@ -6,10 +6,11 @@ private alias Chats = Garnet::Editor::Agent
 describe Chats::ChatIndex do
   it "bounds project history, distinguishes adapters and removes an entry without touching other chats" do
     original = ENV["XDG_CONFIG_HOME"]?
-    temp = File.tempname("chat-index")
+    temp = File.tempname("chat-index[1]")
     root = File.join(temp, "game")
     Dir.mkdir_p(root)
-    ENV["XDG_CONFIG_HOME"] = File.join(temp, "config")
+    config = File.join(temp, "config")
+    ENV["XDG_CONFIG_HOME"] = config
     index = Chats::ChatIndex.new(root)
     52.times do |number|
       index.remember(Chats::SavedChat.new("adapter", number.to_s, "Chat #{number}"))
@@ -25,8 +26,7 @@ describe Chats::ChatIndex do
     index.forget(old)
     index.entries.should_not contain(old)
     index.entries.first.should eq(other)
-    file = Dir.glob(File.join(temp, "config", "garnet", "agent", "conversations", "*.json")).first
-    File.write(file, "[incomplete")
+    File.write(ChatIndexFixture.only_file(config), "[incomplete")
     index.entries.should be_empty
     index.remember(old)
     index.entries.should eq([old])
