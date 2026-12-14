@@ -1,8 +1,9 @@
 # Garnet Workshop agent
 
 An optional [Agent Client Protocol](https://agentclientprotocol.com/) client for
-Workshop. The **Agent** sidebar icon at the far right of the top bar or
-**Cmd/Ctrl + Shift + A** toggles a resizable column beside the current mode.
+Workshop. Click the **Agent** robot at the far right of the top bar or press
+**Cmd/Ctrl + Shift + A** to toggle a resizable column beside the current mode.
+The robot fills with the theme's accent color while the sidebar is open.
 Switch between Scenes, Assets, Animation, Code,
 Profiler and project modes without losing the chat, draft or pending review.
 Hiding the column keeps the conversation running. A new approval brings it back.

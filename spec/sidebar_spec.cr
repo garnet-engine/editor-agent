@@ -964,6 +964,7 @@ describe Garnet::Editor::Agent::Sidebar do
 
   it "keeps the Agent toggle on the right edge of the global bar and reflects sidebar visibility" do
     sidebar do |driver, _|
+      inspector = UI::Widgets.sidebar_toggle(:right, "Inspector", collapsed: false)
       driver.editor.plugins.modes.each do |info|
         driver.editor.set_mode(info.id)
         [true, false].each do |open|
@@ -972,8 +973,17 @@ describe Garnet::Editor::Agent::Sidebar do
           box = frame.accessibility.find! { |item| item.entity == toggle }.bounds
           (box.x + box.width).should be_close(driver.width - 6_f32, 1_f32)
           box.width.should eq(26_f32)
+          box.height.should eq(26_f32)
           toggle[UI::DockToggle]?.should_not be_nil
           toggle[UI::Semantics].label.should eq(open ? "Collapse Agent" : "Expand Agent")
+          UI::Widgets.update_sidebar_toggle(inspector, :right, "Inspector", collapsed: !open)
+          icon = toggle[UI::Icon]
+          icon.path.should_not eq(inspector[UI::Icon].path)
+          icon.paint.should eq(open ? :primary : :muted)
+          # The antenna stays visible. The face and eyes swap fill even in monochrome.
+          icon.path.contains?(7.0, 1.5).should be_true
+          icon.path.contains?(7.0, 9.0).should eq(open)
+          icon.path.contains?(5.0, 9.0).should eq(!open)
           driver.click("toggle")
           driver.editor.sidebar_open?.should eq(!open)
         end
