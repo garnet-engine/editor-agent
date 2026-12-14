@@ -85,11 +85,12 @@ module Garnet::Editor::Agent
     def attach_selection : Nil
       @workspace.show_sidebar(true)
       dispatch do
-        pane = @workspace.code_pane
-        if (text = pane.active_buffer.try(&.selected_text)) && !text.empty?
+        text = @workspace.code_pane.active_buffer.try(&.selected_text).try(&.presence)
+        nodes = @workspace.selected_ids
+        if !nodes.empty? && (@workspace.mode != "code" || !text)
+          attach("Scene selection", nodes.to_json)
+        elsif text
           attach("Selection · #{source_name}", text)
-        elsif !@workspace.selected_ids.empty?
-          attach("Scene selection", @workspace.selected_ids.to_json)
         else
           @notice = "Select some code or a scene node first."
         end
@@ -214,7 +215,6 @@ module Garnet::Editor::Agent
         top << button("new", "New chat", variant: :quiet) { reset(fresh: true) }
         top << button("settings", "Settings", variant: :quiet) { @page = Page::Settings }
       end
-      top << button("hide", "Hide", variant: :quiet) { @workspace.show_sidebar(false) }
       @entity << top
     end
 

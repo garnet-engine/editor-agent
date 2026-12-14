@@ -24,7 +24,7 @@ private class SidebarDriver
   def click(name : String)
     current = frame
     @router.present(current)
-    target = current.find(test_id: name == "open" ? "toolbar:workspace.agent" : "agent:#{name}").first? || fail("No button #{name}")
+    target = current.find(test_id: name == "toggle" ? "toolbar:workspace.agent" : "agent:#{name}").first? || fail("No button #{name}")
     @router.activate(target).should be_true
   end
 
@@ -55,7 +55,7 @@ private def sidebar(&)
   ENV["GARNET_ACP_ARGS"] = ["--garnet-agent-fixture"].to_json
   WorkshopFixture.open do |editor, root|
     driver = SidebarDriver.new(editor)
-    driver.click("open")
+    driver.click("toggle")
     yield driver, root
   end
 ensure
@@ -63,6 +63,44 @@ ensure
 end
 
 describe Garnet::Editor::Agent::Sidebar do
+  it "keeps the Agent toggle on the right edge of the global bar and reflects sidebar visibility" do
+    sidebar do |driver, _|
+      driver.editor.plugins.modes.each do |info|
+        driver.editor.set_mode(info.id)
+        [true, false].each do |open|
+          frame = driver.frame
+          toggle = frame.find(test_id: "toolbar:workspace.agent").first
+          box = frame.accessibility.find! { |item| item.entity == toggle }.bounds
+          (box.x + box.width).should be_close(driver.width - 6_f32, 1_f32)
+          box.width.should eq(26_f32)
+          toggle[UI::DockToggle]?.should_not be_nil
+          toggle[UI::Semantics].label.should eq(open ? "Collapse Agent" : "Expand Agent")
+          driver.click("toggle")
+          driver.editor.sidebar_open?.should eq(!open)
+        end
+      end
+    end
+  end
+
+  it "attaches the visible scene selection when Code has a different selection" do
+    sidebar do |driver, root|
+      buf = driver.editor.code_pane.open_file(File.join(root, "pilot.cr")).as(Garnet::CodeEditor::CodeBuffer)
+      buf.select(0, 4)
+      driver.editor.select_node("boat")
+      driver.click("selection")
+      driver.prompt.replace_all("first")
+      driver.click("send")
+      driver.wait("reply")
+      driver.node("reply")[UI::Semantics].label.to_s.should contain(%(["boat"]))
+      driver.editor.set_mode("code")
+      driver.click("selection")
+      driver.prompt.replace_all("second")
+      driver.click("send")
+      driver.wait("reply")
+      driver.node("reply")[UI::Semantics].label.to_s.should contain("bash=false wave")
+    end
+  end
+
   it "focuses the composer on explicit open or attachment, without submitting the draft" do
     sidebar do |driver, root|
       driver.focused.should eq("agent:prompt")
@@ -107,9 +145,9 @@ describe Garnet::Editor::Agent::Sidebar do
         panel.width.should be > 260_f32
         driver.prompt.text.should eq("Check this draft")
       end
-      driver.click("hide")
+      driver.click("toggle")
       driver.editor.sidebar_open?.should be_false
-      driver.click("open")
+      driver.click("toggle")
       driver.prompt.text.should eq("Check this draft")
     end
   end
@@ -134,7 +172,7 @@ describe Garnet::Editor::Agent::Sidebar do
       driver.click("build")
       driver.prompt.replace_all("edit")
       driver.click("send")
-      driver.click("hide")
+      driver.click("toggle")
       driver.editor.set_mode("code")
       driver.wait("allow-once")
       driver.node("detail")[UI::Semantics].label.to_s.should contain("-wave\n+swell")
