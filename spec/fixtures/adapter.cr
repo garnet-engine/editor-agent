@@ -65,18 +65,40 @@ module AdapterFixture
   def self.open_session(msg, kind, id, mode)
     server = msg["params"]["mcpServers"][0]
     mcp(server, "initialize", {protocolVersion: "2025-06-18"})
+    if kind == "choices"
+      reply(id, {sessionId: "first", configOptions: choices(mode, "reef", "normal")})
+      return server
+    end
     if kind == "config"
       reply(id, {sessionId: "first", configOptions: [mode_choice(mode)]})
       return server
     end
     modes = [{id: "default", name: "Default"}]
     modes << {id: "plan", name: "Plan"} unless kind == "unsafe"
-    reply(id, {sessionId: "first", modes: {currentModeId: mode, availableModes: modes}})
+    state = {sessionId: "first", modes: {currentModeId: mode, availableModes: modes}}
+    if kind == "legacy"
+      selected = msg["params"]["model"]?.try(&.as_s?) || "reef"
+      available = [{modelId: "reef", name: "Coral Reef"}, {modelId: "tide", name: "High Tide"}]
+      reply(id, state.merge({models: {currentModelId: selected, availableModels: available}}))
+    else
+      reply(id, state)
+    end
     server
   end
 
   def self.mode_choice(mode)
     {id: "permission", name: "Mode", category: "mode", type: "select", currentValue: mode, options: [{name: "Plan", value: "plan"}, {name: "Default", value: "default"}]}
+  end
+
+  def self.choices(mode, model, effort)
+    models = [{value: "reef", name: "Coral Reef"}, {value: "tide", name: "High Tide"}]
+    16.times { |index| models << {value: "other-#{index}", name: "Extra #{index}"} }
+    levels = [{value: "normal", name: "Normal"}]
+    levels << {value: "max", name: "Extra high"} if model == "tide"
+    [mode_choice(mode),
+     {id: "provider-model", category: "model", type: "select", currentValue: model,
+      options: [{group: "Available", options: models}]},
+     {id: "effort", category: "thought_level", type: "select", currentValue: effort, options: levels}]
   end
 
   def self.handshake(id, kind)
@@ -131,9 +153,44 @@ module AdapterFixture
     end
   end
 
+  def self.configure(kind, id, params, mode, model, effort)
+    value = params["value"].as_s
+    case params["configId"].as_s
+    when "permission" then mode = value
+    when "provider-model"
+      model = value
+      mode = "unsafe" if value == "other-14"
+      effort = "normal"
+    when "effort"
+      raise "Unavailable effort" unless value == "normal" || (value == "max" && model == "tide")
+      effort = value
+    else
+      raise "Unexpected config ID"
+    end
+    if kind == "choices"
+      reply(id, {configOptions: choices(mode, model, effort)})
+    else
+      reply(id, {configOptions: [mode_choice(mode)]})
+    end
+    {mode, model, effort}
+  end
+
+  def self.prompt_response(kind, server, mode, turns, question, blocks, model, effort)
+    if question == "update settings"
+      model, effort = "tide", "max"
+      send_update({sessionUpdate: "config_option_update", configOptions: choices(mode, model, effort)})
+    elsif question == "invalid settings"
+      send_update({sessionUpdate: "config_option_update", configOptions: [{id: "model", category: "model", type: "select", options: [1]}]})
+    end
+    message = kind.in?("choices", "legacy") ? "#{mode}/#{turns.count} #{model} #{effort}" : respond(server, question, mode, turns.count, blocks)
+    {message, model, effort}
+  end
+
   def self.run(kind : String)
     tools = nil
     mode = "default"
+    model = "reef"
+    effort = "normal"
     turns = Turns.new
     while line = STDIN.gets
       msg = JSON.parse(line)
@@ -143,19 +200,19 @@ module AdapterFixture
       when "initialize"
         handshake(id, kind)
       when "session/new"
+        model = msg["params"]["model"]?.try(&.as_s?) || "reef"
         tools = open_session(msg, kind, id, mode)
       when "session/set_mode"
         mode = msg["params"]["modeId"].as_s
         reply(id, {} of String => String)
       when "session/set_config_option"
-        mode = msg["params"]["value"].as_s
-        reply(id, {configOptions: [mode_choice(mode)]})
+        mode, model, effort = configure(kind, id, msg["params"], mode, model, effort)
       when "session/prompt"
         blocks = msg["params"]["prompt"].as_a
         question = blocks.last["text"].as_s
         server = tools || raise "no server"
         next if turns.hold?(id, question, blocks)
-        message = respond(server, question, mode, turns.count, blocks)
+        message, model, effort = prompt_response(kind, server, mode, turns, question, blocks, model, effort)
         send_update({sessionUpdate: "agent_message_chunk", content: {type: "text", text: "Reply "}})
         send_update({sessionUpdate: "tool_call_update", toolCallId: "one", status: "completed",
                      content: [{type: "diff", path: "pilot.cr", oldText: "wave", newText: "ignored"}]})

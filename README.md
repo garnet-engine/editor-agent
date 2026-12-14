@@ -14,8 +14,10 @@ Hiding the column keeps the conversation running. A new approval brings it back.
    A profile that explicitly lists plugins must include `garnet.agent`.
 2. Install and sign in to a trusted local ACP adapter. Workshop looks for
    `agy`, `codex-acp` and `claude-agent-acp` on the absolute entries of PATH.
-   It does not install packages. Pick the adapter in **Settings**.
-3. Run `garnet edit`. Click **Agent**. The dropdown below the message box
+   It can also reuse an existing single-package `npx` install of
+   `@agentclientprotocol/codex-acp` or `@agentclientprotocol/claude-agent-acp`
+   in the user's npm cache. Workshop never runs npm or downloads an adapter.
+3. Run `garnet edit`. Click **Agent**. The permission dropdown beside **Send**
    starts in **Plan**. Use it to switch to **Build** or **YOLO**. You can
    change modes without losing an unsent draft. For example, select a boat in
    Scenes, click **Selection** and ask “Which system updates this boat during
@@ -38,8 +40,28 @@ garnet edit
 `GARNET_ACP_AUTH` optionally names the adapter's ACP authentication method.
 Avoid putting credentials in command-line arguments. Only configure trusted
 adapters. A provider may send source and tool results to a remote service.
-Opening the sidebar starts no adapter. Each conversation launches one on the
-first prompt, then reuses its ACP session until stopped, disconnected or reset.
+Opening the sidebar starts no adapter. **Settings** shows the local executables
+and lets you forget approvals.
+
+## Choose an agent, model and reasoning level
+
+The three dropdowns immediately below the message box control the ACP
+adapter, model and reasoning level. Changing adapters starts a new Plan chat
+and keeps the unsent draft and attachment. The first click on **Model** or
+**Reasoning**, or the first message, starts the selected adapter. Loading the
+menus sends no prompt or draft.
+
+Workshop shows the adapter's own choices. Pick the model first because it
+can change the reasoning levels. **Agent Default** clears an override and
+is the only entry when the adapter offers no choices. Adapters with ACP
+configuration options can change settings within the same conversation.
+Older adapters that only accept a model on session creation start a fresh
+chat when you change models.
+
+Workshop remembers the selected adapter per project and the model and
+reasoning overrides per adapter in `.garnet/settings.json`. It checks saved
+IDs against the available choices on connection. While a request is active
+or messages are queued, the dropdowns stay visible and locked.
 
 ## Follow-up messages
 

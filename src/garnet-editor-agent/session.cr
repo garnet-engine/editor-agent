@@ -1,4 +1,4 @@
-require "./adapter"
+require "./options"
 require "./tools"
 
 module Garnet::Editor::Agent
@@ -32,6 +32,9 @@ module Garnet::Editor::Agent
     @reply : String?
     @events = {} of String => Tuple(String, String)
     getter? busy = false
+    getter? configuring = false
+    getter options : Options?
+    getter preferences : Preferences
     getter? can_continue = false
     getter? closed = false
     getter? workshop = false
@@ -59,7 +62,7 @@ module Garnet::Editor::Agent
     end
 
     def initialize(@workspace : Workspace, @adapter : Adapter, @mode : Mode, @timeout : Time::Span = 20.seconds,
-                   *, @interrupt_timeout : Time::Span = 5.seconds)
+                   *, @interrupt_timeout : Time::Span = 5.seconds, @preferences = Preferences.new)
       root = workspace.mode_context.project_root || raise ArgumentError.new("Open a project to start an agent")
       files = Files.new(root, workspace.code_pane)
       @permissions = @adapter.permissions(files.root, @mode)
@@ -88,6 +91,33 @@ module Garnet::Editor::Agent
       start(nil, nil) unless @session_id
     end
 
+    # ACP configuration requests share the active conversation, never the
+    # UI thread. Keep the last reply on screen until another prompt begins.
+    def configure(requested : Preferences) : Nil
+      raise ArgumentError.new("The agent is busy.") if @busy
+      client, id, current = @client, @session_id, @options
+      raise ArgumentError.new("Connect an agent first.") if @closed || !client || !id || !current
+      return if requested == @preferences
+      @busy = @configuring = true
+      @can_continue = false
+      @status = "Applying settings…"
+      @revision += 1
+      spawn change_options(client, id, current, requested)
+    end
+
+    private def change_options(client, id, current, requested) : Nil
+      client.connection.default_timeout = @timeout
+      options, preferences = current.apply(client, id, @provider_mode, requested, @preferences)
+      client.connection.default_timeout = nil
+      @mailbox.post do
+        @options, @preferences = options, preferences
+        finish("end_turn")
+      end
+    rescue Channel::ClosedError
+    rescue ex
+      @mailbox.post { failed(ex) } rescue nil
+    end
+
     private def start(prompt : String?, attachment : Attachment?) : Nil
       raise ArgumentError.new("Start a new conversation") if @closed
       raise ArgumentError.new("Already running") if @busy
@@ -97,9 +127,10 @@ module Garnet::Editor::Agent
       @events.clear
       @prompt_written = false
       @can_continue = false
+      @configuring = prompt.nil?
       @busy = true
       @revision += 1
-      @status = @session_id ? "Working…" : "Connecting…"
+      @status = @configuring ? "Loading models…" : (@session_id ? "Working…" : "Connecting…")
       begin
         client = @client ||= launch
         id = @session_id
@@ -139,11 +170,22 @@ module Garnet::Editor::Agent
       http = !!caps.try(&.mcp_capabilities).try(&.http?)
       server = @mailbox.call { @tools.start(http: http) }
       session = client.new_session(cwd: @services.files.root, mcp_servers: [server])
-      provider_mode = @adapter.configure(client, session, @mode)
+      provider_mode, session = @adapter.configure(client, session, @mode)
+      options = Options.new(session)
+      # Older adapters announce models on session/new only. The pinned ACP
+      # client supports passing the selected model at session creation.
+      if (target = @preferences.model) && !options.model_key && options.model != target && options.models.any?(&.id.==(target))
+        next_session = client.new_session(cwd: @services.files.root, mcp_servers: [server], model: target)
+        provider_mode, session = @adapter.configure(client, next_session, @mode)
+        options = Options.new(session)
+        raise ArgumentError.new("The adapter did not confirm the selected model.") unless options.model == target
+      end
+      options, preferences = options.apply(client, session.session_id, provider_mode, @preferences)
       client.connection.default_timeout = nil
       @mailbox.call do
         @session_id = session.session_id
         @provider_mode = provider_mode
+        @options, @preferences = options, preferences
         @embedded = embedded
         @workshop = true
         session.session_id
@@ -152,7 +194,7 @@ module Garnet::Editor::Agent
 
     private def run(client : ACP::ClientSession, id : String?, prompt : String?, attachment : Attachment?) : Nil
       session_id = id || initialize_session(client)
-      reason = run_prompt(client, session_id, prompt, attachment) if prompt
+      reason = prompt ? run_prompt(client, session_id, prompt, attachment) : "end_turn"
       @mailbox.post { finish(reason) }
     rescue Channel::ClosedError
       # A close releases any workers waiting on the UI.
@@ -202,9 +244,22 @@ module Garnet::Editor::Agent
         failed(ArgumentError.new("The adapter changed permission mode. Start a new conversation."))
         return
       end
+      data.config_options.try { |config| refresh_options(config) }
       return unless @services.session_id
       @services.observe(params)
       display(data)
+    rescue ex : ArgumentError
+      failed(ex)
+    end
+
+    private def refresh_options(config) : Nil
+      options = @options || return
+      @options = active = options.updated(config, @provider_mode)
+      unless @configuring
+        @preferences = Preferences.new(@preferences.model == active.model ? active.model : nil,
+          @preferences.reasoning == active.reasoning ? active.reasoning : nil)
+      end
+      @revision += 1
     end
 
     private def append(chunk : String) : Nil
@@ -256,6 +311,7 @@ module Garnet::Editor::Agent
       @tools.stop_scans
       @services.finish_turn
       @busy = false
+      @configuring = false
       @status = reason && reason != "end_turn" ? reason.gsub('_', ' ') : (@workshop ? "Ready" : "Ready · No Workshop tools")
       @revision += 1
     end
@@ -285,7 +341,7 @@ module Garnet::Editor::Agent
     # Stop only the current turn. The adapter, conversation and session
     # permissions survive so the next prompt can redirect the same agent.
     def interrupt : Nil
-      return if !@busy || interrupting?
+      return if !@busy || interrupting? || configuring?
       @interrupt_at = Time.instant
       @status = "Steering…"
       @revision += 1
@@ -326,10 +382,11 @@ module Garnet::Editor::Agent
     def close : Nil
       return if @closed
       @closed = true
-      id = @session_id if @busy && !interrupting?
+      id = @session_id if @busy && !interrupting? && !configuring?
       @interrupt_at = nil
       @can_continue = false
       @busy = false
+      @configuring = false
       @revision += 1
       @services.finish_turn
       @mailbox.close

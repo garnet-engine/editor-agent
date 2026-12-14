@@ -20,6 +20,54 @@ module SessionFixture
 end
 
 describe A::Session do
+  it "closes the session if the adapter changes permission mode while switching models" do
+    WorkshopFixture.open do |editor, _|
+      session = A::Session.new(editor, SessionFixture.profile("choices"), :plan)
+      session.connect
+      SessionFixture.pump(session) { !session.busy? }
+      session.configure(A::Preferences.new("other-14"))
+      SessionFixture.pump(session) { !session.busy? }
+      session.closed?.should be_true
+      session.error.to_s.should contain("permission mode")
+    ensure
+      session.try &.close
+    end
+  end
+
+  it "discards preferences no longer offered by the adapter" do
+    WorkshopFixture.open do |editor, _|
+      session = A::Session.new(editor, SessionFixture.profile("choices"), :plan,
+        preferences: A::Preferences.new("retired", "max"))
+      session.submit("check")
+      SessionFixture.pump(session) { !session.busy? }
+      session.error.should be_nil
+      session.reply.should eq("Reply plan/1 reef normal")
+      session.preferences.should eq(A::Preferences.new)
+    ensure
+      session.try &.close
+    end
+  end
+
+  it "disconnects safely when a running adapter sends malformed settings" do
+    WorkshopFixture.open do |editor, _|
+      session = A::Session.new(editor, SessionFixture.profile("choices"), :plan)
+      session.submit("invalid settings")
+      SessionFixture.pump(session) { !session.busy? }
+      session.closed?.should be_true
+      session.error.to_s.should contain("invalid settings")
+    ensure
+      session.try &.close
+    end
+  end
+
+  it "does not expose a permission setting under an ambiguous model or reasoning ID" do
+    %w[model reasoning].each do |id|
+      response = ACP::Protocol::SessionNewResult.new("one",
+        config_options: [ACP::Protocol::SessionConfigOption.new(id, category: "mode", current_value: "plan")])
+      expect_raises(ArgumentError, /permission/) { A::Options.new(response) }
+    end
+  end
+
   it "includes each linked file and its readable snapshot before the prompt" do
     WorkshopFixture.open do |editor, root|
       session = A::Session.new(editor, SessionFixture.profile, :plan)

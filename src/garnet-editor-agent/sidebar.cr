@@ -35,7 +35,11 @@ module Garnet::Editor::Agent
     @chat : Entity?
     @live : Entity?
     @composer : Entity?
-    @mode_menu : Entity?
+    @menus = {} of String => Entity
+    @pending_menu : Tuple(String, UInt64)?
+    @settings : Editor::Settings
+    @preferences = Preferences.new
+    @shown_options : Options?
     @dispatching = false
     @focus_prompt = false
     @attachment : Attachment?
@@ -56,6 +60,7 @@ module Garnet::Editor::Agent
 
     def initialize(@workspace : Workspace, context : Context)
       @font = context.font
+      @settings = context.settings
       @root = context.project_root || raise ArgumentError.new("Missing project directory")
       @input = U::TextField.new("", @font, 14_f32, max_bytes: 65536, multiline: true)
       @entity = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, basis: 0_f32,
@@ -64,7 +69,9 @@ module Garnet::Editor::Agent
       @entity << U::BoxStyle.new(fill: :surface)
       begin
         @adapters = Adapter.discover(@root)
-        @adapter = @adapters.first?
+        preferred = @settings["garnet.agent", "adapter"].try(&.as_s?)
+        @adapter = @adapters.find(&.key.==(preferred)) || @adapters.first?
+        @preferences = preferences_for(@adapter)
       rescue ex
         @notice = ex.message
       end
@@ -72,7 +79,8 @@ module Garnet::Editor::Agent
     end
 
     def toggle : Nil
-      @mode_menu.try { |menu| menu << U::Shown.new(false) }
+      @pending_menu = nil
+      @menus.each_value { |menu| menu << U::Shown.new(false) }
       @workspace.show_sidebar(!@workspace.sidebar_open?)
       @composer.try { |field| field << U::RequestFocus.new } if @workspace.sidebar_open?
     end
@@ -81,16 +89,18 @@ module Garnet::Editor::Agent
       refresh_attachment_row if @rendered_mode != @workspace.mode
       session = @session || return
       session.poll
+      sync_preferences(session)
       if @working && !session.busy? && session.can_continue? && !@queue.empty?
         dispatch { send_next }
         return
       end
       refresh_session(session)
+      show_pending_menu(session) unless session.busy?
     end
 
     private def refresh_session(session : Session) : Nil
       request = session.permissions.request_id
-      if request != @request || @last_status != session.status
+      if request != @request || @last_status != session.status || @shown_options != session.options
         @workspace.show_sidebar(true) if request > 0
         @part = 0
         render
@@ -104,7 +114,8 @@ module Garnet::Editor::Agent
     end
 
     def close : Nil
-      clear_mode_menu
+      @pending_menu = nil
+      clear_menus
       @session.try &.close
       @session = nil
     end
@@ -179,12 +190,13 @@ module Garnet::Editor::Agent
     private def start_session : Session
       adapter = @adapter || raise ArgumentError.new("Choose an installed ACP adapter in Settings.")
       @session.try { |session| @session = nil if session.closed? }
-      @session ||= Session.new(@workspace, adapter, @mode)
+      @session ||= Session.new(@workspace, adapter, @mode, preferences: @preferences)
     end
 
     private def submit : Nil
       text = @input.buffer.text
       raise ArgumentError.new("Enter a message to send.") if text.blank?
+      @pending_menu = nil
       draft = Draft.new(text, @attachment)
       if @working || !@queue.empty?
         @queue << draft
@@ -233,7 +245,7 @@ module Garnet::Editor::Agent
 
     private def render : Nil
       @rendered_mode = @workspace.mode
-      clear_mode_menu
+      clear_menus
       # Reuse the field across streaming, approval and turn boundaries. This
       # preserves its caret, text composition and focus while the user types.
       if @page.chat? && (field = @composer)
@@ -249,6 +261,7 @@ module Garnet::Editor::Agent
       @request = session.try(&.permissions.request_id) || 0_u64
       @seen = session.try(&.revision) || 0_u64
       @working = !!session.try(&.busy?)
+      @shown_options = session.try(&.options)
       @last_status = session.try(&.status)
       request = session.try(&.permissions.pending)
       render_title(request)
@@ -300,8 +313,7 @@ module Garnet::Editor::Agent
       view << paragraph("Changing adapters starts a new chat. Only use adapters you trust. The provider can access project data and may send it to its service.", :muted)
       @adapters.each_with_index do |adapter, index|
         view << button("provider-#{index}", adapter.label[0, 30], current: adapter == @adapter) do
-          reset(fresh: true) unless @adapter == adapter
-          @adapter = adapter
+          select_adapter(adapter)
           @page = Page::Chat
         end
         view << paragraph(adapter.command, :muted, size: 12_f32)
@@ -322,9 +334,9 @@ module Garnet::Editor::Agent
     end
 
     # Dropdowns live on the workspace root, outside the clipped sidebar.
-    private def clear_mode_menu : Nil
-      @mode_menu.try &.kill!
-      @mode_menu = nil
+    private def clear_menus : Nil
+      @menus.each_value(&.kill!)
+      @menus.clear
     end
 
     private def select_mode(mode : Mode) : Nil
@@ -362,6 +374,7 @@ module Garnet::Editor::Agent
       field << U::RequestFocus.new if @focus_prompt
       @focus_prompt = false
       @entity << field
+      @entity << agent_selectors
       actions = row
       actions << mode_selector
       actions << label(composer_status, :muted, 12_f32, grow: true)
@@ -371,7 +384,7 @@ module Garnet::Editor::Agent
 
     private def composer_status : String
       status = @session.try(&.status) || "Ready"
-      return "#{@adapter.try(&.label).to_s[0, 24]} · #{status}" if @queue.empty?
+      return status if @queue.empty?
       @working ? "#{status} · #{@queue.size} queued" : "Queue paused · #{@queue.size}"
     end
 
@@ -432,6 +445,7 @@ module Garnet::Editor::Agent
       if (session = @session) && (prompt = @prompt)
         render_messages(view, session, prompt)
       elsif @adapter
+        @session.try(&.error).try { |error| view << paragraph(error, :destructive, id: "error") }
         view << label(@mode.plan? ? "Explore the project" : "Work on the project", :primary, 15_f32)
         if @mode.plan?
           view << paragraph("Inspect files, scenes and diagnostics. Plan can’t edit or run commands through Workshop.")
@@ -491,3 +505,4 @@ module Garnet::Editor::Agent
 end
 
 require "./review"
+require "./selectors"

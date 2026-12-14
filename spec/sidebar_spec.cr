@@ -48,6 +48,13 @@ private class SidebarDriver
     @router.wheel(box.x + box.width / 2, box.y + box.height / 2, -120_f32).should be < 0
   end
 
+  def scroll_menu(item)
+    current = frame
+    @router.present(current)
+    box = current.accessibility.find! { |entry| entry.entity == item }.bounds
+    @router.wheel(box.x + box.width / 2, box.y + box.height / 2, 800_f32).should be > 0
+  end
+
   def send_attachment(action : String)
     click(action)
     node("remove")
@@ -67,6 +74,24 @@ private class SidebarDriver
     pointer_click(frame.find(role: :menu_item, label: name).first)
   end
 
+  def open_picker(id, entry)
+    pointer_click(node(id))
+    deadline = Time.instant + 8.seconds
+    loop do
+      @editor.poll_idle
+      if item = frame.find(role: :menu_item, label: entry).first?
+        return item
+      end
+      raise "Timeout waiting for #{entry} in #{id}" if Time.instant > deadline
+      sleep 5.milliseconds
+    end
+  end
+
+  def choose(id, entry)
+    pointer_click(open_picker(id, entry))
+    wait("new")
+  end
+
   def pointer_click(item)
     current = frame
     @router.present(current)
@@ -81,9 +106,11 @@ private class SidebarDriver
     @router.escape.should be_true
   end
 
-  def choose_next
-    @router.present(frame)
-    @router.navigate(:down).should be_true
+  def choose_next(count = 1)
+    count.times do
+      @router.present(frame)
+      @router.navigate(:down).should be_true
+    end
     @router.activate.should be_true
   end
 
@@ -103,11 +130,11 @@ private class SidebarDriver
   end
 end
 
-private def sidebar(*, project = false, &)
+private def sidebar(*, project = false, kind = "regular", &)
   previous = %w[GARNET_ACP_COMMAND GARNET_ACP_ARGS GARNET_EDITOR_AGENT].to_h { |key| {key, ENV[key]?} }
   ENV["GARNET_EDITOR_AGENT"] = "1"
   ENV["GARNET_ACP_COMMAND"] = Process.executable_path
-  ENV["GARNET_ACP_ARGS"] = ["--garnet-agent-fixture"].to_json
+  ENV["GARNET_ACP_ARGS"] = ["--garnet-agent-fixture", kind].to_json
   WorkshopFixture.open(project: project) do |editor, root|
     driver = SidebarDriver.new(editor)
     driver.click("toggle")
@@ -118,6 +145,199 @@ ensure
 end
 
 describe Garnet::Editor::Agent::Sidebar do
+  it "shows the active defaults and keeps the next model reachable by keyboard when the menu scrolls" do
+    sidebar(kind: "choices") do |driver, _|
+      driver.open_picker("model", "Coral Reef")
+      driver.choose_next(18)
+      driver.wait("new")
+      driver.node("model")[UI::Semantics].label.to_s.should contain("Extra 15")
+      driver.choose("model", "Agent Default")
+      driver.node("model")[UI::Semantics].label.to_s.should contain("Coral Reef")
+      driver.node("reasoning")[UI::Semantics].label.to_s.should contain("Normal")
+      driver.open_picker("model", "Agent Default")[UI::Current]?.should_not be_nil
+    end
+  end
+
+  it "reflects an updated model and reasoning menu pushed by the adapter" do
+    sidebar(kind: "choices") do |driver, _|
+      driver.send_message("update settings")
+      driver.wait("new")
+      driver.node("model")[UI::Semantics].label.to_s.should contain("High Tide")
+      driver.node("reasoning")[UI::Semantics].label.to_s.should contain("Extra high")
+      driver.choose("reasoning", "Normal")
+      driver.send_message("next")
+      driver.wait("new")
+      driver.node("reply")[UI::Semantics].label.should eq("Reply plan/2 tide normal")
+    end
+  end
+
+  it "does not steal the draft's focus when discovery finishes after typing resumes" do
+    sidebar(kind: "choices") do |driver, _|
+      driver.click("model")
+      driver.pointer_click(driver.node("prompt"))
+      driver.type_text("keep typing")
+      driver.wait("new")
+      driver.frame.find(role: :menu_item).should be_empty
+      driver.type_text(" here")
+      driver.prompt.text.should eq("keep typing here")
+      driver.node("model")[UI::Semantics].label.to_s.should contain("Coral Reef")
+    end
+  end
+
+  it "waits for configuration to finish and runs each queued message with the confirmed settings" do
+    sidebar(kind: "choices") do |driver, root|
+      log = File.join(root, "record-prompts")
+      File.write(log, "")
+      driver.pointer_click(driver.open_picker("model", "High Tide"))
+      driver.node("send")[UI::Semantics].label.should eq("Queue")
+      driver.send_message("one")
+      driver.send_message("two")
+      driver.wait("new")
+      File.read_lines(log).map { |entry| JSON.parse(entry)["question"].as_s }.should eq(%w[one two])
+      driver.node("reply")[UI::Semantics].label.should eq("Reply plan/2 tide normal")
+      driver.frame.find(role: :menu_item).should be_empty
+    end
+  end
+
+  it "keeps the draft and attachment when selecting a session-only model" do
+    sidebar(kind: "legacy") do |driver, _|
+      driver.prompt.replace_all("draft")
+      driver.editor.select_node("boat")
+      driver.click("selection")
+      driver.choose("model", "High Tide")
+      driver.node("model")[UI::Semantics].label.to_s.should contain("High Tide")
+      driver.prompt.text.should eq("draft")
+      driver.node("remove")
+      driver.click("send")
+      driver.wait("new")
+      driver.node("reply")[UI::Semantics].label.should eq("Reply plan/1 tide normal")
+      driver.choose("model", "Agent Default")
+      driver.send_message("check")
+      driver.wait("new")
+      driver.node("reply")[UI::Semantics].label.should eq("Reply plan/1 reef normal")
+    end
+  end
+
+  it "scrolls past the first page of advertised models and dismisses the menu on collapse" do
+    sidebar(kind: "choices") do |driver, _|
+      driver.width = 950_f32
+      driver.height = 560_f32
+      item = driver.open_picker("model", "Coral Reef")
+      driver.frame.find(role: :menu_item, label: "Extra 15").should be_empty
+      driver.scroll_menu(item)
+      driver.pointer_click(driver.frame.find(role: :menu_item, label: "Extra 15").first)
+      driver.wait("new")
+      driver.node("model")[UI::Semantics].label.to_s.should contain("Extra 15")
+      driver.click("reasoning")
+      driver.editor.run_command("workspace.agent")
+      driver.editor.run_command("workspace.agent")
+      driver.frame.find(role: :menu_item).should be_empty
+    end
+  end
+
+  {% unless flag?(:win32) %}
+    it "switches installed ACP adapters without sending the draft or reusing another adapter's selection" do
+      previous = ENV["HOME"]?
+      path = ENV["PATH"]?
+      home = File.tempname("acp-home")
+      ENV["HOME"] = home
+      ENV["PATH"] = "/usr/bin:/bin"
+      install = File.join(home, ".npm", "_npx", "1234567890abcdef")
+      package = "@agentclientprotocol/codex-acp"
+      folder = File.join(install, "node_modules", package, "dist")
+      bin = File.join(install, "node_modules", ".bin")
+      Dir.mkdir_p(folder)
+      Dir.mkdir_p(bin)
+      File.write(File.join(install, "package.json"), {_npx: {packages: [package]}}.to_json)
+      File.write(File.join(folder, "index.js"), "#!/bin/sh\nexit 1\n")
+      File.chmod(File.join(folder, "index.js"), 0o755)
+      File.symlink("../#{package}/dist/index.js", File.join(bin, "codex-acp"))
+      sidebar(kind: "choices", project: true) do |driver, root|
+        driver.choose("model", "High Tide")
+        driver.prompt.replace_all("keep this")
+        driver.choose("acp", "Codex")
+        driver.prompt.text.should eq("keep this")
+        driver.node("acp")[UI::Semantics].label.to_s.should contain("Codex")
+        driver.node("model")[UI::Semantics].label.to_s.should_not contain("High Tide")
+        driver.choose("acp", File.basename(Process.executable_path.not_nil!))
+        driver.send_message("check")
+        driver.wait("new")
+        driver.node("reply")[UI::Semantics].label.should eq("Reply plan/1 tide normal")
+        settings = File.read(File.join(root, ".garnet", "settings.json"))
+        settings.should_not contain(Process.executable_path.not_nil!)
+        settings.should_not contain(home)
+      end
+    ensure
+      ENV["HOME"] = previous
+      ENV["PATH"] = path
+      FileUtils.rm_rf(home) if home
+    end
+  {% end %}
+
+  it "discovers ACP models on demand and applies dependent reasoning options without sending the draft" do
+    sidebar(kind: "choices") do |driver, root|
+      log = File.join(root, "record-prompts")
+      File.write(log, "")
+      driver.width = 950_f32
+      driver.height = 560_f32
+      driver.prompt.replace_all("draft")
+      driver.editor.select_node("boat")
+      driver.click("selection")
+      prompt = driver.bounds("prompt")
+      %w[acp model reasoning mode send].each do |id|
+        rect = driver.bounds(id)
+        rect.y.should be >= prompt.y + prompt.height
+        (rect.y + rect.height).should be <= driver.height
+        (rect.x + rect.width).should be <= driver.width
+      end
+      driver.open_picker("reasoning", "Normal")
+      driver.frame.find(role: :menu_item, label: "Extra high").should be_empty
+      driver.dismiss
+      driver.choose("model", "High Tide")
+      driver.node("model")[UI::Semantics].label.to_s.should contain("High Tide")
+      driver.choose("reasoning", "Extra high")
+      driver.node("reasoning")[UI::Semantics].label.to_s.should contain("Extra high")
+      driver.prompt.text.should eq("draft")
+      driver.node("remove")
+      File.read(log).should be_empty
+      driver.click("send")
+      driver.wait("new")
+      driver.node("reply")[UI::Semantics].label.should eq("Reply plan/1 tide max")
+      driver.choose("model", "Agent Default")
+      driver.open_picker("reasoning", "Normal")
+      driver.frame.find(role: :menu_item, label: "Extra high").should be_empty
+      driver.dismiss
+      driver.send_message("continue")
+      driver.wait("new")
+      driver.node("reply")[UI::Semantics].label.should eq("Reply plan/2 reef normal")
+    end
+  end
+
+  it "lets the user return to adapter defaults and keeps the selected model across permission changes" do
+    sidebar(kind: "choices") do |driver, _|
+      driver.choose("model", "High Tide")
+      driver.choose("reasoning", "Extra high")
+      driver.choose_mode("Build")
+      driver.send_message("first")
+      driver.wait("new")
+      driver.node("reply")[UI::Semantics].label.should eq("Reply default/1 tide max")
+      driver.choose("reasoning", "Agent Default")
+      driver.send_message("next")
+      driver.wait("new")
+      driver.node("reply")[UI::Semantics].label.should eq("Reply default/2 tide normal")
+    end
+  end
+
+  it "offers the adapter default when the current ACP agent has no selectable options" do
+    sidebar do |driver, _|
+      driver.choose("model", "Agent Default")
+      driver.choose("reasoning", "Agent Default")
+      driver.send_message("go")
+      driver.wait("new")
+      driver.node("reply")[UI::Semantics].label.to_s.should contain("plan/1")
+    end
+  end
+
   it "keeps the form available during review and sends queued drafts and their snapshots in order" do
     sidebar do |driver, root|
       log = File.join(root, "record-prompts")
@@ -242,6 +462,7 @@ describe Garnet::Editor::Agent::Sidebar do
       driver.click("toggle")
       driver.node("prompt").should eq(original)
       driver.node("mode")[UI::Style].enabled?.should be_false
+      %w[acp model reasoning].each { |id| driver.node(id)[UI::Style].enabled?.should be_false }
       %w[queued-0 queued-1 unqueue-0 steer-0 steer-1 unqueue-1 file prompt send mode remove].each do |id|
         rect = driver.bounds(id)
         rect.width.should be > 10
