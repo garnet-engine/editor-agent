@@ -32,6 +32,35 @@ private class SidebarDriver
     node("prompt")[UI::Editable].field.buffer
   end
 
+  def bounds(name)
+    frame.accessibility.find! { |item| item.test_id == "agent:#{name}" }.bounds
+  end
+
+  def choose_mode(name)
+    pointer_click(node("mode"))
+    pointer_click(frame.find(role: :menu_item, label: name).first)
+  end
+
+  def pointer_click(item)
+    current = frame
+    @router.present(current)
+    box = current.accessibility.find! { |entry| entry.entity == item }.bounds
+    @router.move(box.x + box.width / 2, box.y + box.height / 2)
+    @router.down
+    @router.up
+  end
+
+  def dismiss
+    @router.present(frame)
+    @router.escape.should be_true
+  end
+
+  def choose_next
+    @router.present(frame)
+    @router.navigate(:down).should be_true
+    @router.activate.should be_true
+  end
+
   def focused
     @router.present(frame)
     @router.focused_id
@@ -63,6 +92,53 @@ ensure
 end
 
 describe Garnet::Editor::Agent::Sidebar do
+  it "puts one mode selector below the draft, beside Send, and opens the menu inside the window" do
+    sidebar do |driver, _|
+      driver.width = 950_f32
+      driver.height = 560_f32
+      driver.prompt.replace_all("keep this draft")
+      selector = driver.node("mode")
+      selector[UI::Semantics].role.should eq(UI::Role::ComboBox)
+      selector[UI::Semantics].label.to_s.should contain("Plan")
+      field, mode, send = driver.bounds("prompt"), driver.bounds("mode"), driver.bounds("send")
+      mode.y.should be >= field.y + field.height
+      mode.x.should be_close(field.x, 1_f32)
+      mode.y.should be_close(send.y, 1_f32)
+      (mode.x + mode.width).should be < send.x
+      %w[Plan Build YOLO].each { |name| driver.frame.find(role: :button, label: name).should be_empty }
+      driver.click("mode")
+      entries = driver.frame.accessibility.select(&.role.menu_item?)
+      entries.map(&.label).should eq(%w[Plan Build YOLO])
+      entries.each do |entry|
+        entry.bounds.y.should be >= 0
+        (entry.bounds.y + entry.bounds.height).should be <= mode.y
+      end
+      driver.dismiss
+      driver.frame.find(role: :menu_item).should be_empty
+      driver.choose_mode("Build")
+      driver.node("mode")[UI::Semantics].label.to_s.should contain("Build")
+      driver.prompt.text.should eq("keep this draft")
+      driver.frame.find(role: :menu_item).should be_empty
+      driver.focused.should eq("agent:prompt")
+    end
+  end
+
+  it "dismisses an open mode menu when hidden and lets the keyboard choose Build" do
+    sidebar do |driver, _|
+      driver.click("mode")
+      driver.frame.find(role: :menu_item, label: "Plan").first[UI::Current]?.should_not be_nil
+      driver.editor.run_command("workspace.agent")
+      driver.frame.find(role: :menu_item).should be_empty
+      driver.editor.run_command("workspace.agent")
+      driver.frame.find(role: :menu_item).should be_empty
+      driver.click("mode")
+      driver.choose_next
+      driver.node("mode")[UI::Semantics].label.to_s.should contain("Build")
+      driver.click("mode")
+      driver.frame.find(role: :menu_item, label: "Build").first[UI::Current]?.should_not be_nil
+    end
+  end
+
   it "keeps the Agent toggle on the right edge of the global bar and reflects sidebar visibility" do
     sidebar do |driver, _|
       driver.editor.plugins.modes.each do |info|
@@ -122,7 +198,7 @@ describe Garnet::Editor::Agent::Sidebar do
       driver.click("send")
       driver.wait("reply")
       driver.node("reply")[UI::Semantics].label.to_s.should contain("live wave")
-      driver.click("build")
+      driver.choose_mode("Build")
       driver.frame.find(test_id: "agent:remove").should be_empty
       driver.click("last-plan")
       driver.prompt.replace_all("implement this")
@@ -134,7 +210,7 @@ describe Garnet::Editor::Agent::Sidebar do
 
   it "reserves a separate column in all modes, preserving the Plan draft when hidden" do
     sidebar do |driver, _|
-      driver.node("plan")[UI::Current]?.should_not be_nil
+      driver.node("mode")[UI::Semantics].label.to_s.should contain("Plan")
       driver.prompt.replace_all("Check this draft")
       driver.editor.plugins.modes.each do |info|
         driver.editor.set_mode(info.id)
@@ -169,7 +245,7 @@ describe Garnet::Editor::Agent::Sidebar do
     sidebar do |driver, root|
       driver.width = 1080_f32
       driver.height = 680_f32
-      driver.click("build")
+      driver.choose_mode("Build")
       driver.prompt.replace_all("edit")
       driver.click("send")
       driver.click("toggle")
@@ -194,19 +270,20 @@ describe Garnet::Editor::Agent::Sidebar do
 
   it "asks before switching to YOLO, keeps a warning visible, and defaults a new chat to Plan" do
     sidebar do |driver, root|
-      driver.click("yolo")
+      driver.choose_mode("YOLO")
       driver.node("warning")[UI::Semantics].label.to_s.should contain("outside")
       driver.click("back")
-      driver.node("plan")[UI::Current]?.should_not be_nil
-      driver.click("yolo")
+      driver.node("mode")[UI::Semantics].label.to_s.should contain("Plan")
+      driver.choose_mode("YOLO")
       driver.click("enable-yolo")
+      driver.node("mode")[UI::Semantics].label.to_s.should contain("YOLO")
       driver.node("warning")[UI::Semantics].label.to_s.should contain("without approval")
       driver.prompt.replace_all("edit")
       driver.click("send")
       driver.wait("reply")
       File.read(File.join(root, "pilot.cr")).should eq("swell\n")
       driver.click("new")
-      driver.node("plan")[UI::Current]?.should_not be_nil
+      driver.node("mode")[UI::Semantics].label.to_s.should contain("Plan")
     end
   end
 end

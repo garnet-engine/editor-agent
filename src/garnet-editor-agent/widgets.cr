@@ -56,6 +56,31 @@ module Garnet::Editor::Agent
       control
     end
 
+    private DISCLOSURE_DOWN = Garnet::Vector::Path.build do |path|
+      path.move_to(0, 0)
+      path.line_to(8, 0)
+      path.line_to(4, 8)
+      path.close
+    end
+
+    private def mode_selector : Entity
+      trigger = U::Widgets.button(style: U::Style.new(layout: L::Style.new(direction: :row, align: :center,
+        width: L::Length.points(78_f32), height: L::Length.points(28_f32), padding: 6_f32, gap: 4_f32, shrink: 0_f32)))
+      trigger << Editor::Button.new
+      trigger << U::CursorHint.new(:hand)
+      trigger << U::Semantics.new(:combo_box, "Agent mode, #{@mode.label}", test_id: "agent:mode")
+      trigger << label(@mode.label, grow: true)
+      arrow = U::Widgets.panel(U::Style.new(layout: L::Style.new(width: L::Length.points(8_f32), height: L::Length.points(5_f32))))
+      arrow << U::Icon.new(DISCLOSURE_DOWN, :muted)
+      trigger << arrow
+      actions = Mode.values.map do |mode|
+        U::MenuAction.new(U::Label.new(mode.label, @font, 13_f32), -> { select_mode(mode) })
+      end
+      @mode_menu = menu = U::Widgets.dropdown_menu(@workspace.view.entity, trigger, actions, width: 112_f32)
+      menu.children.each_with_index { |item, index| item << U::Current.new if index == @mode.value }
+      trigger
+    end
+
     private def composer : Entity
       field = U::Widgets.text_field(@input, U::Style.new(layout: L::Style.new(
         height: L::Length.points(76_f32), min_width: 0_f32, padding: 8_f32, shrink: 0_f32),

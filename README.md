@@ -15,9 +15,12 @@ Hiding the column keeps the conversation running. A new approval brings it back.
 2. Install and sign in to a trusted local ACP adapter. Workshop looks for
    `agy`, `codex-acp` and `claude-agent-acp` on the absolute entries of PATH.
    It does not install packages. Pick the adapter in **Settings**.
-3. Run `garnet edit`. Click **Agent**, optionally attach a file, selection or
-   diagnostics, enter a question and choose **Send**. For example, select a
-   boat and ask “Which system updates the selected boat during Preview?”
+3. Run `garnet edit`. Click **Agent**. The dropdown below the message box
+   starts in **Plan**. Use it to switch to **Build** or **YOLO**. You can
+   change modes without losing an unsent draft. To include context, attach a
+   file, selection or diagnostics. For example, select a boat, attach the
+   selection and ask “Which system updates this boat during Preview?” Choose
+   **Send** to submit the message.
    When both a scene and Code have a selection, **Selection** attaches the
    selected text in Code and the selected scene nodes in other modes.
 4. Use **Stop** to cancel the active prompt, pending approvals and running
