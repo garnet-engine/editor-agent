@@ -41,6 +41,24 @@ adapters. A provider may send source and tool results to a remote service.
 Opening the sidebar starts no adapter. Each conversation launches one on the
 first prompt, then reuses its ACP session until stopped, disconnected or reset.
 
+## Follow-up messages
+
+The message box stays open during a prompt, including Build approvals.
+**Queue** saves the message and its attachment together. Follow-ups run in
+order as each response finishes. You can keep typing, remove a queued item
+or switch Workshop views without changing what you queued.
+
+**Send now** moves the chosen message to the front. Workshop interrupts
+the current ACP v1 turn, cancels pending permissions and tools, waits for
+the turn to end and sends the follow-up in the same session. When the
+adapter is still connecting, the chosen message replaces the unsent prompt.
+Steering does not undo completed edits or commands.
+
+**Stop** pauses the queue. A disconnect, failed interruption or unavailable
+attachment also leaves pending messages in place. Choose **Send now** to
+resume. A closed connection starts a fresh session. The permission dropdown
+is locked while work is running or queued. **New chat** clears the queue.
+
 ## Permissions
 
 | Mode | Workshop behavior |

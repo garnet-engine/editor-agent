@@ -13,6 +13,17 @@ module Garnet::Editor::Agent
     end
 
     private record Message, prompt : String, reply : String, attachment : String?
+
+    # Separate instances let the user remove or promote one of two identical
+    # prompts without affecting the other, even after a queue redraw.
+    private class Draft
+      getter text : String, attachment : Attachment?
+
+      def initialize(@text, @attachment)
+      end
+    end
+
+    @queue = [] of Draft
     @page = Page::Chat
     @mode = Mode::Plan
     @adapters = [] of Adapter
@@ -40,6 +51,7 @@ module Garnet::Editor::Agent
     @request = 0_u64
     @part = 0
     @working = false
+    @last_status : String?
     @drawn = Time.instant
 
     def initialize(@workspace : Workspace, context : Context)
@@ -47,7 +59,7 @@ module Garnet::Editor::Agent
       @root = context.project_root || raise ArgumentError.new("Missing project directory")
       @input = U::TextField.new("", @font, 14_f32, max_bytes: 65536, multiline: true)
       @entity = U::Widgets.panel(U::Style.new(layout: L::Style.new(grow: 1_f32, basis: 0_f32,
-        padding: 12_f32, gap: 10_f32, min_width: 0_f32, min_height: 0_f32), clip: true))
+        padding: 12_f32, gap: 8_f32, min_width: 0_f32, min_height: 0_f32), clip: true))
       @entity << Garnet::Name.new("agent:sidebar")
       @entity << U::BoxStyle.new(fill: :surface)
       begin
@@ -69,8 +81,16 @@ module Garnet::Editor::Agent
       refresh_attachment_row if @rendered_mode != @workspace.mode
       session = @session || return
       session.poll
+      if @working && !session.busy? && session.can_continue? && !@queue.empty?
+        dispatch { send_next }
+        return
+      end
+      refresh_session(session)
+    end
+
+    private def refresh_session(session : Session) : Nil
       request = session.permissions.request_id
-      if request != @request
+      if request != @request || @last_status != session.status
         @workspace.show_sidebar(true) if request > 0
         @part = 0
         render
@@ -105,7 +125,7 @@ module Garnet::Editor::Agent
     end
 
     def can_attach?(kind : AttachmentKind) : Bool
-      !!@adapter && @page.chat? && !@working && sources.any?(&.kind.==(kind))
+      !!@adapter && @page.chat? && sources.any?(&.kind.==(kind))
     end
 
     def attach(kind : AttachmentKind) : Nil
@@ -148,6 +168,7 @@ module Garnet::Editor::Agent
       @prompt = nil
       @sent = nil
       @history.clear
+      @queue.clear
       if fresh
         @attachment = nil
         @last_plan = nil
@@ -164,47 +185,94 @@ module Garnet::Editor::Agent
     private def submit : Nil
       text = @input.buffer.text
       raise ArgumentError.new("Enter a message to send.") if text.blank?
+      draft = Draft.new(text, @attachment)
+      if @working || !@queue.empty?
+        @queue << draft
+      else
+        send_draft(draft)
+      end
+      @attachment = nil
+      @input.buffer.replace_all("")
+      @focus_prompt = true
+    end
+
+    private def send_draft(draft : Draft) : Nil
       if (previous = @prompt) && (session = @session)
         message = Message.new(previous, session.reply, @sent)
       end
-      start_session.submit(text, @attachment)
+      session = start_session
+      session.submit(draft.text, draft.attachment)
+      raise ArgumentError.new(session.error || "Could not start agent") if session.closed?
       if message
         @history.shift if @history.size >= 12
         @history << message
       end
-      @prompt = text
-      @sent = @attachment.try(&.name)
-      @attachment = nil
-      @input.buffer.replace_all("")
+      @prompt = draft.text
+      @sent = draft.attachment.try(&.name)
+    end
+
+    private def send_next : Nil
+      draft = @queue.first? || return
+      send_draft(draft)
+      @queue.shift
+    end
+
+    private def send_now(draft : Draft) : Nil
+      return if @session.try(&.interrupting?)
+      return unless @queue.includes?(draft)
+      # Check a linked file before stopping useful work to send it.
+      draft.attachment.try { |item| Session.checked_attachment(item, Files.new(@root), @workspace.profile_session_path) }
+      @queue.delete(draft)
+      @queue.unshift(draft)
+      if (session = @session) && session.busy?
+        session.interrupt
+      else
+        send_next
+      end
     end
 
     private def render : Nil
       @rendered_mode = @workspace.mode
       clear_mode_menu
+      # Reuse the field across streaming, approval and turn boundaries. This
+      # preserves its caret, text composition and focus while the user types.
+      if @page.chat? && (field = @composer)
+        @entity.delete(field)
+      else
+        @composer = nil
+      end
       @entity.children.to_a.each &.kill!
       @chat = nil
       @live = nil
-      @composer = nil
       @attachment_row = nil
       session = @session
       @request = session.try(&.permissions.request_id) || 0_u64
       @seen = session.try(&.revision) || 0_u64
       @working = !!session.try(&.busy?)
-      render_title
-      if session && (request = session.permissions.pending)
-        render_review(session, request)
-      elsif @page.confirm?
+      @last_status = session.try(&.status)
+      request = session.try(&.permissions.pending)
+      render_title(request)
+      if @page.confirm?
         render_confirmation
       elsif @page.settings?
         render_settings
       else
-        render_chat
+        if session && request
+          render_review(session, request)
+        else
+          render_chat
+        end
+        render_composer if @adapter
       end
     end
 
-    private def render_title : Nil
+    private def render_title(request : Action?) : Nil
       top = row
-      top << label("Agent", size: 16_f32, grow: true)
+      if request
+        top << label("Build · #{request.name}", :primary, 15_f32, grow: true)
+      else
+        top << label("Agent", size: 16_f32, grow: true)
+      end
       if @working
         top << button("stop", "Stop", variant: :danger) { @session.try &.cancel }
       elsif @page.chat?
@@ -260,7 +328,7 @@ module Garnet::Editor::Agent
     end
 
     private def select_mode(mode : Mode) : Nil
-      return if mode == @mode
+      return if mode == @mode || @working || !@queue.empty?
       dispatch do
         @focus_prompt = true
         mode.yolo? ? (@page = Page::Confirm) : reset(mode)
@@ -268,36 +336,71 @@ module Garnet::Editor::Agent
     end
 
     private def render_chat : Nil
-      if @working
-        @entity << paragraph("#{@mode.label} · #{@adapter.try(&.label)} · #{@session.try(&.status)}", :primary)
-      end
       if @mode.yolo?
         @entity << paragraph("YOLO · Real commands and writes run without approval.", :destructive, id: "warning")
       end
       @chat = view = stream
       @entity << view
       render_transcript(view)
-      if @attachment
+    end
+
+    private def render_composer : Nil
+      render_queue unless @queue.empty?
+      if item = @attachment
         attachment = row
-        attachment << label(@attachment.try(&.name).to_s[0, 60], :primary, 12_f32, grow: true)
+        attachment << label(item.name[0, 60], :primary, 12_f32, grow: true)
         attachment << button("remove", "Remove", variant: :quiet) { @attachment = nil }
         @entity << attachment
       end
-      if @adapter && !@working
-        @attachment_row = buttons = row
-        render_attachment_buttons(buttons)
-        @entity << buttons
-        @composer = field = composer
-        field << U::FocusId.new("agent:prompt")
-        field << U::RequestFocus.new if @focus_prompt
-        @focus_prompt = false
-        @entity << field
-        actions = row
-        actions << mode_selector
-        actions << label("#{@adapter.try(&.label).to_s[0, 24]} · #{@session.try(&.status) || "Ready"}", :muted, 12_f32, grow: true)
-        actions << button("send", "Send", variant: :primary) { submit }
-        @entity << actions
+      @attachment_row = buttons = row
+      render_attachment_buttons(buttons)
+      @entity << buttons
+      field = @composer ||= composer
+      style = field[U::Style]
+      field << style.with_layout(style.layout.with_height(@request > 0 ? 52_f32 : 76_f32))
+      field << U::FocusId.new("agent:prompt")
+      field << U::RequestFocus.new if @focus_prompt
+      @focus_prompt = false
+      @entity << field
+      actions = row
+      actions << mode_selector
+      actions << label(composer_status, :muted, 12_f32, grow: true)
+      actions << button("send", @working || !@queue.empty? ? "Queue" : "Send", variant: :primary) { submit }
+      @entity << actions
+    end
+
+    private def composer_status : String
+      status = @session.try(&.status) || "Ready"
+      return "#{@adapter.try(&.label).to_s[0, 24]} · #{status}" if @queue.empty?
+      @working ? "#{status} · #{@queue.size} queued" : "Queue paused · #{@queue.size}"
+    end
+
+    private def render_queue : Nil
+      height = {@queue.size, 2}.min * 32_f32
+      list = U::Widgets.scroll_view(L::Style.new(height: L::Length.points(height), gap: 4_f32,
+        min_width: 0_f32, shrink: 0_f32))
+      steering = @session.try(&.interrupting?)
+      list[U::Scroll].position.offset = 1_000_000_f32 unless steering
+      @queue.each_with_index do |draft, index|
+        controls = row
+        title = (item = draft.attachment) ? "#{item.name} · #{draft.text}" : draft.text
+        preview = title.strip.gsub(/\s+/, ' ')
+        preview = "#{preview.each_grapheme.first(30).join.rstrip}…" if preview.size > 31
+        summary = label(preview, :primary, 12_f32, grow: true)
+        summary << U::Semantics.new(:status, title, test_id: "agent:queued-#{index}")
+        # Multi-line prompts must not push their actions outside the row.
+        style = summary[U::Style]
+        summary << style.with_layout(style.layout.with_height(18_f32))
+        controls << summary
+        if steering && index == 0
+          controls << label("Sending…", :muted, 12_f32)
+        else
+          controls << button("steer-#{index}", "Send now", variant: :quiet) { send_now(draft) } unless steering
+          controls << button("unqueue-#{index}", "Remove", variant: :quiet) { @queue.delete(draft) }
+        end
+        list << controls
       end
+      @entity << list
     end
 
     private def render_attachment_buttons(buttons : Entity) : Nil

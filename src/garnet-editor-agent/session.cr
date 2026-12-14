@@ -11,6 +11,19 @@ module Garnet::Editor::Agent
     MAX_REPLY = 65536
     private TRUNCATED = "\n[Response truncated]"
 
+    # ACP v1's prompt call blocks until the turn ends. Observe the completed
+    # write so an interrupt during startup can never overtake the prompt.
+    private class PromptTransport < JSON::RPC::Transports::Line
+      def initialize(input : IO, output : IO, &@written : -> Nil)
+        super(input, output, close_io: true)
+      end
+
+      def write_message(payload : String) : Nil
+        super
+        @written.call if payload.includes?("session/prompt") && JSON.parse(payload)["method"]? == "session/prompt"
+      end
+    end
+
     getter permissions : Permissions
     getter mode : Mode
     getter status = "Ready"
@@ -19,6 +32,7 @@ module Garnet::Editor::Agent
     @reply : String?
     @events = {} of String => Tuple(String, String)
     getter? busy = false
+    getter? can_continue = false
     getter? closed = false
     getter? workshop = false
     getter revision = 0_u64
@@ -31,6 +45,10 @@ module Garnet::Editor::Agent
     @provider_mode : String?
     @embedded = false
     @truncated = false
+    @prompt_written = false
+    @interrupt_at : Time::Instant?
+    @sending_cancel = false
+    @completion : String?
 
     def reply : String
       @reply ||= @text.to_s
@@ -40,7 +58,8 @@ module Garnet::Editor::Agent
       @events.values.map { |name, status| "#{name} · #{status.gsub('_', ' ')}" }
     end
 
-    def initialize(@workspace : Workspace, @adapter : Adapter, @mode : Mode, @timeout : Time::Span = 20.seconds)
+    def initialize(@workspace : Workspace, @adapter : Adapter, @mode : Mode, @timeout : Time::Span = 20.seconds,
+                   *, @interrupt_timeout : Time::Span = 5.seconds)
       root = workspace.mode_context.project_root || raise ArgumentError.new("Open a project to start an agent")
       files = Files.new(root, workspace.code_pane)
       @permissions = @adapter.permissions(files.root, @mode)
@@ -76,6 +95,8 @@ module Garnet::Editor::Agent
       @reply = nil
       @truncated = false
       @events.clear
+      @prompt_written = false
+      @can_continue = false
       @busy = true
       @revision += 1
       @status = @session_id ? "Working…" : "Connecting…"
@@ -91,7 +112,12 @@ module Garnet::Editor::Agent
     private def launch : ACP::ClientSession
       process = Process.new(@adapter.command, @adapter.args, chdir: @services.files.root, input: :pipe, output: :pipe, error: :close)
       @process = process
-      transport = JSON::RPC::Transports::Line.new(process.output, process.input, close_io: true)
+      transport = PromptTransport.new(process.output, process.input) do
+        @mailbox.post do
+          @prompt_written = true
+          send_interrupt if interrupting?
+        end
+      end
       client = ACP::ClientSession.new(transport, client_info: ACP::ClientInfo.new("Garnet Workshop", "0.1.0"),
         fs_handler: @services, terminal_manager: @mode.plan? ? nil : @services,
         permission_handler: ->(params : P::PermissionRequestParams) { @services.permission(params) })
@@ -126,8 +152,8 @@ module Garnet::Editor::Agent
 
     private def run(client : ACP::ClientSession, id : String?, prompt : String?, attachment : Attachment?) : Nil
       session_id = id || initialize_session(client)
-      result = run_prompt(client, session_id, prompt, attachment) if prompt
-      @mailbox.post { finish(result.try(&.stop_reason)) }
+      reason = run_prompt(client, session_id, prompt, attachment) if prompt
+      @mailbox.post { finish(reason) }
     rescue Channel::ClosedError
       # A close releases any workers waiting on the UI.
     rescue ex
@@ -137,14 +163,16 @@ module Garnet::Editor::Agent
       end
     end
 
-    private def run_prompt(client : ACP::ClientSession, session_id : String, prompt : String, attachment : Attachment?) : P::SessionPromptResult
+    private def run_prompt(client : ACP::ClientSession, session_id : String, prompt : String, attachment : Attachment?) : String?
       blocks = @mailbox.call do
+        next if interrupting?
         @services.begin_turn(session_id)
         @status = "Working…"
         @revision += 1
         content(prompt, attachment)
       end
-      client.prompt(session_id, blocks)
+      return "cancelled" unless blocks
+      client.prompt(session_id, blocks).stop_reason
     end
 
     private def content(prompt : String, attachment : Attachment?) : Array(P::PromptContent)
@@ -217,6 +245,14 @@ module Garnet::Editor::Agent
     end
 
     private def finish(reason : String?) : Nil
+      # The old prompt can complete at the same moment as Send now. Wait
+      # for both operations before allowing a new turn on this session.
+      if @sending_cancel
+        @completion = reason || "end_turn"
+        return
+      end
+      @can_continue = reason == "end_turn" || (interrupting? && reason == "cancelled")
+      @interrupt_at = nil
       @tools.stop_scans
       @services.finish_turn
       @busy = false
@@ -234,9 +270,49 @@ module Garnet::Editor::Agent
       return if @closed
       @mailbox.poll
       @tools.poll
+      if (started = @interrupt_at) && Time.instant - started >= @interrupt_timeout
+        failed(ArgumentError.new("The adapter did not stop in time. Your messages are still queued."))
+      end
       if !@busy && !@closed && @client.try(&.connection.closed?)
         failed(ArgumentError.new("Adapter disconnected. Start a new conversation."))
       end
+    end
+
+    def interrupting? : Bool
+      !@interrupt_at.nil?
+    end
+
+    # Stop only the current turn. The adapter, conversation and session
+    # permissions survive so the next prompt can redirect the same agent.
+    def interrupt : Nil
+      return if !@busy || interrupting?
+      @interrupt_at = Time.instant
+      @status = "Steering…"
+      @revision += 1
+      @tools.stop_scans
+      @services.finish_turn
+      send_interrupt if @prompt_written
+    end
+
+    private def send_interrupt : Nil
+      client = @client || return
+      id = @session_id || return
+      @sending_cancel = true
+      spawn notify_interrupt(client, id)
+    end
+
+    private def notify_interrupt(client : ACP::ClientSession, id : String) : Nil
+      client.cancel(id)
+      @mailbox.post do
+        @sending_cancel = false
+        if reason = @completion
+          @completion = nil
+          finish(reason)
+        end
+      end
+    rescue Channel::ClosedError
+    rescue ex
+      @mailbox.post { failed(ex) } rescue nil
     end
 
     def cancel : Nil
@@ -250,7 +326,9 @@ module Garnet::Editor::Agent
     def close : Nil
       return if @closed
       @closed = true
-      id = @session_id if @busy
+      id = @session_id if @busy && !interrupting?
+      @interrupt_at = nil
+      @can_continue = false
       @busy = false
       @revision += 1
       @services.finish_turn

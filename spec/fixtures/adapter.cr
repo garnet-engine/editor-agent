@@ -43,7 +43,7 @@ module AdapterFixture
     return blocks.to_json if question == "attachment blocks"
     if question == "stream"
       send_update({sessionUpdate: "tool_call", toolCallId: "one", title: "Read pilot.cr", status: "in_progress"})
-      return "海" * 24000
+      return "\t" + "海" * 24000
     end
     if question == "drift"
       send_update({sessionUpdate: "current_mode_update", currentModeId: "unsafe"})
@@ -84,20 +84,61 @@ module AdapterFixture
     reply(id, {protocolVersion: 1, agentCapabilities: {promptCapabilities: {embeddedContext: kind != "text"}, mcpCapabilities: {http: kind != "stdio"}}})
   end
 
+  class Turns
+    getter count = 0
+    @approval : JSON::Any?
+    @held : JSON::Any?
+
+    def approval?(msg, id) : Bool
+      return false unless (pending = @approval) && id == "approval"
+      File.write("outcome", msg["result"]["outcome"]["outcome"].as_s)
+      AdapterFixture.reply(pending, {stopReason: "cancelled"})
+      @approval = nil
+      true
+    end
+
+    def hold?(id, question, blocks) : Bool
+      @count += 1
+      if File.exists?("record-prompts")
+        File.open("record-prompts", "a") { |log| log.puts({turn: count, question: question, blocks: blocks}.to_json) }
+      end
+      raise "Concurrent prompt" if @held || @approval
+      case question
+      when "hold", "ignore cancel"
+        @held = id if question == "hold"
+        AdapterFixture.send_update({sessionUpdate: "agent_message_chunk", content: {type: "text", text: "Working on it"}})
+      when "cancel"
+        @approval = id
+        puts({jsonrpc: "2.0", id: "approval", method: "session/request_permission",
+              params: {sessionId: "first", toolCall: {toolCallId: "cmd", title: "Execute", kind: "execute", rawInput: {command: "echo 1"}},
+                       options: [{kind: "allow_once", optionId: "allow", name: "Yes"}]}}.to_json)
+        STDOUT.flush
+      when "disconnect"
+        Process.exit(0)
+      else
+        return false
+      end
+      true
+    end
+
+    def cancel : Nil
+      File.write("cancelled", "yes")
+      if turn = @held
+        @held = nil
+        AdapterFixture.send_update({sessionUpdate: "agent_message_chunk", content: {type: "text", text: "late chunk"}})
+        AdapterFixture.reply(turn, {stopReason: "cancelled"})
+      end
+    end
+  end
+
   def self.run(kind : String)
     tools = nil
     mode = "default"
-    count = 0
-    pending = nil
+    turns = Turns.new
     while line = STDIN.gets
       msg = JSON.parse(line)
       id = msg["id"]?
-      if pending && id == "approval"
-        File.write("outcome", msg["result"]["outcome"]["outcome"].as_s)
-        reply(pending, {stopReason: "cancelled"})
-        pending = nil
-        next
-      end
+      next if turns.approval?(msg, id)
       case msg["method"]?.try(&.as_s?)
       when "initialize"
         handshake(id, kind)
@@ -110,26 +151,18 @@ module AdapterFixture
         mode = msg["params"]["value"].as_s
         reply(id, {configOptions: [mode_choice(mode)]})
       when "session/prompt"
-        count += 1
         blocks = msg["params"]["prompt"].as_a
         question = blocks.last["text"].as_s
         server = tools || raise "no server"
-        if question == "cancel"
-          pending = id
-          puts({jsonrpc: "2.0", id: "approval", method: "session/request_permission",
-                params: {sessionId: "first", toolCall: {toolCallId: "cmd", title: "Execute", kind: "execute", rawInput: {command: "echo 1"}},
-                         options: [{kind: "allow_once", optionId: "allow", name: "Yes"}]}}.to_json)
-          STDOUT.flush
-          next
-        end
-        message = respond(server, question, mode, count, blocks)
+        next if turns.hold?(id, question, blocks)
+        message = respond(server, question, mode, turns.count, blocks)
         send_update({sessionUpdate: "agent_message_chunk", content: {type: "text", text: "Reply "}})
         send_update({sessionUpdate: "tool_call_update", toolCallId: "one", status: "completed",
                      content: [{type: "diff", path: "pilot.cr", oldText: "wave", newText: "ignored"}]})
         send_update({sessionUpdate: "agent_message_chunk", content: {type: "text", text: message}})
         reply(id, {stopReason: "end_turn"})
       when "session/cancel"
-        File.write("cancelled", "yes")
+        turns.cancel
       end
     end
   end

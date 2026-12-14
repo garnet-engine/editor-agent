@@ -21,7 +21,10 @@ module Garnet::Editor::Agent
     end
 
     private def label(text : String, color : Symbol = :foreground, size = 13_f32, *, id : String? = nil, grow = false) : Entity
-      item = U::Widgets.label(U::Label.new(text, @font, size, @workspace.view.theme.color(color)),
+      # Keep control characters in the original message for ACP and
+      # accessibility, but give the font only printable text.
+      display = text.gsub(/[\x00-\x09\x0b\x0c\x0e-\x1f\x7f-\x{9f}]/) { |char| char == "\t" ? "    " : "�" }
+      item = U::Widgets.label(U::Label.new(display, @font, size, @workspace.view.theme.color(color)),
         U::Style.new(layout: L::Style.new(grow: grow ? 1_f32 : 0_f32, shrink: grow ? 1_f32 : 0_f32,
           basis: grow ? L::Length.points(0_f32) : nil, min_width: 0_f32, padding: 1_f32), clip: true))
       item << U::Semantics.new(:status, text, test_id: "agent:#{id}") if id
@@ -29,6 +32,18 @@ module Garnet::Editor::Agent
     end
 
     private def paragraph(text : String, color : Symbol = :foreground, *, id : String? = nil, size = 13_f32) : Entity
+      # Natural and minimum width measurements can put every grapheme on
+      # its own line. Keep each label within the 4,096-line layout budget.
+      return paragraph_row(text, color, size, id) if text.size < 4096
+      group = U::Widgets.panel(U::Style.new(layout: L::Style.new(shrink: 0_f32, min_width: 0_f32)))
+      group << U::Semantics.new(:status, text, test_id: "agent:#{id}") if id
+      text.each_grapheme.each_slice(4095) do |chunk|
+        group << paragraph_row(chunk.join, color, size)
+      end
+      group
+    end
+
+    private def paragraph_row(text : String, color : Symbol, size : Float32, id : String? = nil) : Entity
       holder = row
       holder << label(text, color, size, id: id, grow: true)
       holder
@@ -73,6 +88,10 @@ module Garnet::Editor::Agent
       arrow = U::Widgets.panel(U::Style.new(layout: L::Style.new(width: L::Length.points(8_f32), height: L::Length.points(5_f32))))
       arrow << U::Icon.new(DISCLOSURE_DOWN, :muted)
       trigger << arrow
+      if @working || !@queue.empty?
+        trigger << trigger[U::Style].with_enabled(false)
+        return trigger
+      end
       actions = Mode.values.map do |mode|
         U::MenuAction.new(U::Label.new(mode.label, @font, 13_f32), -> { select_mode(mode) })
       end

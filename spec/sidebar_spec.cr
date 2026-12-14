@@ -32,6 +32,22 @@ private class SidebarDriver
     node("prompt")[UI::Editable].field.buffer
   end
 
+  def send_message(text : String)
+    prompt.replace_all(text)
+    click("send")
+  end
+
+  def type_text(text : String)
+    @router.present(frame)
+    @router.text_input(text).should be_true
+  end
+
+  def scroll_queue_up(name)
+    box = bounds(name)
+    @router.present(frame)
+    @router.wheel(box.x + box.width / 2, box.y + box.height / 2, -120_f32).should be < 0
+  end
+
   def send_attachment(action : String)
     click(action)
     node("remove")
@@ -42,7 +58,8 @@ private class SidebarDriver
   end
 
   def bounds(name)
-    frame.accessibility.find! { |item| item.test_id == "agent:#{name}" }.bounds
+    item = frame.accessibility.find { |element| element.test_id == "agent:#{name}" } || fail("No visible bounds for #{name}")
+    item.bounds
   end
 
   def choose_mode(name)
@@ -101,6 +118,215 @@ ensure
 end
 
 describe Garnet::Editor::Agent::Sidebar do
+  it "keeps the form available during review and sends queued drafts and their snapshots in order" do
+    sidebar do |driver, root|
+      log = File.join(root, "record-prompts")
+      File.write(log, "")
+      driver.width = 1080_f32
+      driver.height = 680_f32
+      driver.choose_mode("Build")
+      driver.send_message("edit")
+      driver.type_text("inspect the ship")
+      driver.prompt.select(12, 16)
+      driver.wait("allow-once")
+      driver.type_text("boat")
+      driver.prompt.text.should eq("inspect the boat")
+      driver.node("send")[UI::Semantics].label.should eq("Queue")
+      prompt = driver.node("prompt")
+      driver.editor.select_node("boat")
+      driver.click("selection")
+      driver.click("send")
+      driver.editor.set_mode("code")
+      buffer = driver.editor.code_pane.open_file(File.join(root, "pilot.cr")).as(Garnet::CodeEditor::CodeBuffer)
+      buffer.select(0, 4)
+      driver.click("selection")
+      driver.send_message("inspect the code")
+      buffer.insert("changed")
+      driver.height = 560_f32
+      driver.click("file")
+      driver.prompt.replace_all("still typing")
+      File.read_lines(log).size.should eq(1)
+      driver.bounds("detail").height.should be >= 60_f32
+      %w[detail allow-once allow-always allow-session deny prompt send steer-0 steer-1].each do |id|
+        rect = driver.bounds(id)
+        rect.height.should be > 0
+        (rect.y + rect.height).should be <= driver.height
+      end
+      driver.click("deny")
+      driver.wait("new")
+      driver.node("prompt").should eq(prompt)
+      driver.node("remove")
+      driver.prompt.text.should eq("still typing")
+      turns = File.read_lines(log).map { |line| JSON.parse(line) }
+      turns.map(&.["question"].as_s).should eq(["edit", "inspect the boat", "inspect the code"])
+      JSON.parse(turns[1]["blocks"][1]["resource"]["text"].as_s)["entities"][0]["id"].should eq("boat")
+      turns[2]["blocks"][1]["resource"]["text"].should eq("wave")
+      driver.frame.find(test_id: "agent:steer-0").should be_empty
+    end
+  end
+
+  it "steers a streaming turn in the same conversation ahead of earlier follow-ups" do
+    sidebar do |driver, root|
+      log = File.join(root, "record-prompts")
+      File.write(log, "")
+      driver.send_message("hold")
+      driver.wait("reply")
+      driver.send_message("later")
+      driver.send_message("change direction")
+      driver.send_message("remove me")
+      driver.click("unqueue-2")
+      driver.prompt.replace_all("next draft")
+      driver.click("steer-1")
+      driver.wait("new")
+      turns = File.read_lines(log).map { |line| JSON.parse(line) }
+      turns.map(&.["question"].as_s).should eq(["hold", "change direction", "later"])
+      turns.map(&.["turn"].as_i).should eq([1, 2, 3])
+      File.read(File.join(root, "cancelled")).should eq("yes")
+      driver.prompt.text.should eq("next draft")
+      labels = driver.frame.accessibility.map(&.label).join(" ")
+      labels.should contain("Working on it")
+      labels.should_not contain("late chunk")
+    end
+  end
+
+  it "steers past an approval without granting the operation" do
+    sidebar do |driver, root|
+      driver.choose_mode("Build")
+      driver.send_message("cancel")
+      driver.wait("allow-once")
+      driver.send_message("explain it first")
+      driver.click("steer-0")
+      driver.wait("new")
+      File.read(File.join(root, "outcome")).should eq("cancelled")
+      driver.node("reply")[UI::Semantics].label.to_s.should contain("default/2")
+      driver.frame.find(test_id: "agent:allow-once").should be_empty
+    end
+  end
+
+  it "can steer from a scrolled queue while retaining other identical messages and the current caret" do
+    sidebar do |driver, root|
+      log = File.join(root, "record-prompts")
+      File.write(log, "")
+      driver.send_message("hold")
+      driver.wait("reply")
+      %w[later priority priority last].each { |text| driver.send_message(text) }
+      driver.scroll_queue_up("steer-3")
+      driver.pointer_click(driver.node("steer-1"))
+      driver.pointer_click(driver.node("prompt"))
+      driver.type_text("go north")
+      driver.prompt.select(3, 8)
+      driver.wait("new")
+      driver.type_text("east")
+      driver.prompt.text.should eq("go east")
+      turns = File.read_lines(log).map { |line| JSON.parse(line)["question"].as_s }
+      turns.should eq(%w[hold priority later priority last])
+    end
+  end
+
+  it "keeps long follow-ups usable with a pointer in a short window across view changes" do
+    sidebar do |driver, root|
+      log = File.join(root, "record-prompts")
+      File.write(log, "")
+      driver.width = 950_f32
+      driver.height = 560_f32
+      driver.send_message("hold")
+      driver.wait("reply")
+      original = driver.node("prompt")
+      driver.send_message("first " * 512)
+      driver.send_message("second " * 512)
+      driver.editor.set_mode("code")
+      driver.editor.code_pane.open_file(File.join(root, "pilot.cr"))
+      driver.click("file")
+      driver.prompt.replace_all("keep drafting")
+      driver.click("toggle")
+      driver.click("toggle")
+      driver.node("prompt").should eq(original)
+      driver.node("mode")[UI::Style].enabled?.should be_false
+      %w[queued-0 queued-1 unqueue-0 steer-0 steer-1 unqueue-1 file prompt send mode remove].each do |id|
+        rect = driver.bounds(id)
+        rect.width.should be > 10
+        rect.height.should be > 10
+        (rect.y + rect.height).should be <= driver.height
+        (rect.x + rect.width).should be <= driver.width
+      end
+      driver.pointer_click(driver.node("unqueue-0"))
+      driver.node("queued-0")[UI::Semantics].label.should eq("second " * 512)
+      driver.pointer_click(driver.node("steer-0"))
+      driver.wait("new")
+      File.read_lines(log).map { |line| JSON.parse(line)["question"].as_s }.should eq(["hold", "second " * 512])
+      driver.prompt.text.should eq("keep drafting")
+      driver.node("remove")
+      driver.node("mode")[UI::Style].enabled?.should be_true
+    end
+  end
+
+  it "keeps an invalid queued attachment from interrupting a working agent" do
+    sidebar do |driver, root|
+      driver.send_message("hold")
+      driver.wait("reply")
+      path = File.join(root, "trip.gprof")
+      Garnet::Profile::Session.new.write(path)
+      driver.editor.set_mode("profiler")
+      driver.editor.open_profile_session(path)
+      driver.click("file")
+      driver.send_message("inspect this recording")
+      File.delete(path)
+      driver.click("steer-0")
+      driver.node("steer-0")
+      driver.node("stop")
+      driver.frame.accessibility.map(&.label).join(" ").should contain("no longer exists")
+      driver.click("unqueue-0")
+      driver.node("stop")
+      File.exists?(File.join(root, "cancelled")).should be_false
+    end
+  end
+
+  it "keeps drafting and advances the queue after a large multilingual response" do
+    sidebar do |driver, _|
+      driver.send_message("stream")
+      driver.send_message("next")
+      driver.type_text("more ideas")
+      driver.wait("new")
+      driver.node("reply")[UI::Semantics].label.to_s.should contain("plan/2")
+      driver.prompt.text.should eq("more ideas")
+    end
+  end
+
+  it "pauses the queue on Stop and lets the user send a retained message explicitly" do
+    sidebar do |driver, root|
+      log = File.join(root, "record-prompts")
+      File.write(log, "")
+      driver.send_message("hold")
+      driver.wait("reply")
+      driver.send_message("later")
+      driver.click("stop")
+      driver.wait("new")
+      driver.node("steer-0")
+      File.read_lines(log).size.should eq(1)
+      driver.click("steer-0")
+      driver.wait("new")
+      File.read_lines(log).map { |line| JSON.parse(line)["question"].as_s }.should eq(["hold", "later"])
+    end
+  end
+
+  it "retains remaining messages on disconnect and clears them explicitly with New chat" do
+    sidebar do |driver, root|
+      log = File.join(root, "record-prompts")
+      File.write(log, "")
+      driver.send_message("hold")
+      driver.wait("reply")
+      driver.send_message("disconnect")
+      driver.send_message("stay queued")
+      driver.click("steer-0")
+      driver.wait("error")
+      driver.node("queued-0")[UI::Semantics].label.should eq("stay queued")
+      File.read_lines(log).size.should eq(2)
+      driver.click("new")
+      driver.frame.find(test_id: "agent:steer-0").should be_empty
+      driver.node("send")[UI::Semantics].label.should eq("Send")
+    end
+  end
+
   it "offers only the active editor mode's sources in the sidebar and command palette" do
     sidebar do |driver, root|
       driver.editor.code_pane.open_file(File.join(root, "pilot.cr"))

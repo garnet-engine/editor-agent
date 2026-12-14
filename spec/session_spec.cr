@@ -163,6 +163,41 @@ describe A::Session do
     end
   end
 
+  it "handles an interrupt before the first prompt is sent without a stray cancellation" do
+    WorkshopFixture.open do |editor, root|
+      session = A::Session.new(editor, SessionFixture.profile, :plan)
+      session.submit("hold")
+      session.interrupt
+      session.interrupt
+      SessionFixture.pump(session) { !session.busy? }
+      session.can_continue?.should be_true
+      session.submit("new direction")
+      SessionFixture.pump(session) { !session.busy? }
+      session.reply.should contain("Reply plan/1")
+      File.exists?(File.join(root, "cancelled")).should be_false
+    ensure
+      session.try &.close
+    end
+  end
+
+  it "closes a nonresponsive adapter instead of overlapping the next turn" do
+    WorkshopFixture.open do |editor, root|
+      session = A::Session.new(editor, SessionFixture.profile, :plan, interrupt_timeout: 250.milliseconds)
+      session.submit("ignore cancel")
+      SessionFixture.pump(session) { !session.reply.empty? }
+      session.interrupt
+      session.interrupting?.should be_true
+      session.busy?.should be_true
+      SessionFixture.pump(session) { !session.busy? }
+      session.closed?.should be_true
+      session.can_continue?.should be_false
+      session.error.to_s.should contain("did not stop")
+      File.exists?(File.join(root, "cancelled")).should be_true
+    ensure
+      session.try &.close
+    end
+  end
+
   it "cancels the adapter's outstanding approval and notifies the session without blocking the UI" do
     WorkshopFixture.open do |editor, root|
       session = A::Session.new(editor, SessionFixture.profile, A::Mode::Build)
