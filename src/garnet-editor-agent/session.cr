@@ -4,6 +4,7 @@ require "./tools"
 
 module Garnet::Editor::Agent
   alias Attachment = Editor::ModeAttachment
+  alias Attachments = Hash(Int32, Attachment)
 
   # One conversation owns one process, permission set and MCP capability.
   # All Workshop state (including visible output) lives on the editor thread.
@@ -94,15 +95,25 @@ module Garnet::Editor::Agent
     end
 
     def submit(prompt : String, attachment : Attachment? = nil) : Nil
+      submit(prompt, attachment ? {1 => attachment} : Attachments.new)
+    end
+
+    def submit(prompt : String, attachments : Attachments) : Nil
       raise ArgumentError.new("Enter a message") if prompt.blank?
       raise ArgumentError.new("Message too long") if prompt.bytesize > 65536
-      checked = attachment.try { |item| Session.checked_attachment(item, @services.files, @workspace.profile_session_path) }
+      Session.check_limit(attachments)
+      checked = attachments.transform_values { |item| Session.checked_attachment(item, @services.files, @workspace.profile_session_path) }
       start(prompt, checked)
+    end
+
+    def self.check_limit(attachments : Attachments) : Nil
+      raise ArgumentError.new("Up to #{AttachmentLink::LIMIT} attachments per message.") if attachments.size > AttachmentLink::LIMIT
+      raise ArgumentError.new("Select up to 64 KiB of text in total.") if attachments.values.sum(&.text.bytesize) > 65536
     end
 
     # Connect without sending any prompt or project text.
     def connect : Nil
-      start(nil, nil) unless @session_id
+      start(nil, Attachments.new) unless @session_id
     end
 
     # ACP configuration requests share the active conversation, never the
@@ -132,7 +143,7 @@ module Garnet::Editor::Agent
       @mailbox.post { failed(ex) } rescue nil
     end
 
-    private def start(prompt : String?, attachment : Attachment?) : Nil
+    private def start(prompt : String?, attachments : Attachments) : Nil
       raise ArgumentError.new("Start a new conversation") if @closed
       raise ArgumentError.new("Already running") if @busy
       @text.clear
@@ -148,7 +159,7 @@ module Garnet::Editor::Agent
       begin
         client = @client ||= launch
         id = @session_id
-        spawn run(client, id, prompt, attachment)
+        spawn run(client, id, prompt, attachments)
       rescue ex
         failed(ex)
       end
@@ -223,9 +234,9 @@ module Garnet::Editor::Agent
       end
     end
 
-    private def run(client : ACP::ClientSession, id : String?, prompt : String?, attachment : Attachment?) : Nil
+    private def run(client : ACP::ClientSession, id : String?, prompt : String?, attachments : Attachments) : Nil
       session_id = id || initialize_session(client)
-      reason = prompt ? run_prompt(client, session_id, prompt, attachment) : "end_turn"
+      reason = prompt ? run_prompt(client, session_id, prompt, attachments) : "end_turn"
       @mailbox.post { finish(reason) }
     rescue Channel::ClosedError
       # A close releases any workers waiting on the UI.
@@ -236,32 +247,35 @@ module Garnet::Editor::Agent
       end
     end
 
-    private def run_prompt(client : ACP::ClientSession, session_id : String, prompt : String, attachment : Attachment?) : String?
+    private def run_prompt(client : ACP::ClientSession, session_id : String, prompt : String, attachments : Attachments) : String?
       blocks = @mailbox.call do
         next if interrupting?
         @services.begin_turn(session_id)
         @status = "Working…"
         @revision += 1
-        content(prompt, attachment)
+        content(prompt, attachments)
       end
       return "cancelled" unless blocks
       client.prompt(session_id, blocks).stop_reason
     end
 
-    private def content(prompt : String, attachment : Attachment?) : Array(P::PromptContent)
+    private def content(prompt : String, attachments : Attachments) : Array(P::PromptContent)
       policy = Message.policy(@mode.plan?, @workshop)
       policy += Message::PROFILER if @workshop && @workspace.mode == "profiler"
       blocks = [P::PromptContent.text(policy)]
-      if attachment
+      attachments.each do |number, attachment|
         attachment.files.each do |path|
           uri = Garnet::CodeEditor::LSP.uri_for(path)
           blocks << P::PromptContent.resource_link(uri, File.basename(path))
         end
+        ref = AttachmentLink.new(number, attachment.name, attachment.target)
+        uri = ref.uri(attachment.text.bytesize)
         if @embedded
-          uri = "#{Message::RESOURCE_PREFIX}#{URI.encode_path_segment(attachment.name)}"
           blocks << P::PromptContent.resource(uri, attachment.text, "text/plain")
         else
-          blocks << P::PromptContent.text("Attached #{attachment.name}\n#{attachment.text}")
+          # Even a single unlinked snapshot needs an unambiguous boundary
+          # when the adapter flattens text blocks for session/load.
+          blocks << P::PromptContent.text("#{uri}\n<context ref=\"#{uri}\">\n#{attachment.text}\n</context>")
         end
       end
       blocks << P::PromptContent.text(prompt)

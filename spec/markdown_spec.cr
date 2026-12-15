@@ -18,6 +18,63 @@ private def with_reply(&)
 end
 
 describe ReplyView do
+  it "opens explicit project references in a model reply without executing external URLs" do
+    WorkshopFixture.open(project: true) do |workspace, root|
+      view = ReplyView.new(workspace)
+      surface = ReplyUI::Root.new(view.entity, workspace.view.theme)
+      view.update("[Boat](garnet://scenes/main/boat) and [motion](garnet://animation/controller/base/idle)")
+      frame = surface.layout(320_f32, 350_f32)
+      link = frame.find(label: "Boat and motion").first[ReplyUI::RichCaption].on_link || fail("Missing message link")
+      workspace.set_mode("code")
+      ["garnet://scenes/main/gone", "garnet://scenes/missing/boat", "garnet://animation/controller/base/missing",
+       "garnet://assets/gone", "garnet://code/../pilot.cr", "garnet://code/%2e%2e/pilot.cr", "garnet://code/pilot.cr#L99",
+       "garnet://code/.garnet/mcp.json", "garnet://code/pilot.cr%00", "garnet://commands/workspace.save"].each do |target|
+        link.call(target)
+        workspace.mode.should eq("code")
+        workspace.code_pane.tabs.should be_empty
+        workspace.selection.should be_nil
+      end
+      link.call("garnet://scenes/main/boat")
+      workspace.mode.should eq("scenes")
+      workspace.selection.should eq("boat")
+      link.call("garnet://assets/rock")
+      workspace.mode.should eq("assets")
+      workspace.plugins.mode("assets").mode.as(Garnet::Editor::AssetsMode).selected.should eq([(workspace.mode_context.assets || fail("Missing assets")).entry("rock").guid])
+      link.call("garnet://animation/controller/base/idle")
+      workspace.mode.should eq("animation")
+      workspace.frame(1440_f32, 900_f32)
+      mode = workspace.plugins.mode("animation").mode.as(Garnet::Editor::AnimationMode)
+      node = mode.attachment_sources.find!(&.kind.selection?).capture
+      JSON.parse(node.text)["nodes"][0]["state"]["name"].should eq("idle")
+      File.write(File.join(root, "boat trips.cr"), "sail\nsea\nship\n")
+      link.call("garnet://code/boat%20trips.cr#L2-L3")
+      workspace.mode.should eq("code")
+      workspace.code_pane.active_buffer.try(&.selected_text).should eq("sea\nship")
+    ensure
+      surface.try &.close
+    end
+  end
+
+  it "keeps source links usable in sorted table cells" do
+    with_reply do |view, surface, workspace|
+      view.update("Path | Location\n---|---\n[B](missing.cr) | first\n[A](pilot.cr) | second")
+      router = ReplyUI::Router.new
+      frame = surface.layout(320_f32, 300_f32)
+      router.present(frame)
+      router.activate(frame.find(role: :column_header, label: "Path").first)
+      frame = surface.layout(320_f32, 300_f32)
+      router.present(frame)
+      box = frame.accessibility.find! { |item| item.role.cell? && item.label == "A" }.bounds
+      router.move(box.x + 6_f32, box.y + 9_f32)
+      router.down
+      router.up
+      workspace.mode.should eq("code")
+      (workspace.code_pane.active_path || fail("No source file")).should end_with("pilot.cr")
+    ensure
+      router.try &.close
+    end
+  end
+
   it "opens a project source link at its line only on a click and keeps untrusted paths inert" do
     with_reply do |view, surface, workspace|
       root = workspace.mode_context.project_root || fail("Missing project directory")
@@ -47,6 +104,8 @@ describe ReplyView do
       buffer.cursor.should eq(buffer.line_start(1))
       click.call("pilot.cr:1")
       buffer.cursor.should eq(0)
+      click.call("pilot.cr:1-L2")
+      buffer.selected_text.should eq("# captain\nsail")
       workspace.code_pane.tabs.size.should eq(1)
     ensure
       router.try &.close

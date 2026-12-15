@@ -53,6 +53,17 @@ private class SidebarDriver
     @router.wheel(box.x + box.width / 2, box.y + box.height / 2, -120_f32).should be < 0
   end
 
+  def resize_panel(size : Float32)
+    box = bounds("chat")
+    @router.present(frame)
+    @router.move(box.x - 3, 225_f32)
+    @router.down
+    @router.move(width - size - 3, 225_f32)
+    frame
+    @router.up
+    frame
+  end
+
   def scroll_menu(item)
     current = frame
     @router.present(current)
@@ -65,7 +76,8 @@ private class SidebarDriver
     node("remove")
     prompt.replace_all("attachment blocks")
     click("send")
-    wait("reply")
+    # The adapter streams "Reply " separately from its JSON payload.
+    wait("new")
     JSON.parse(node("reply")[UI::Semantics].label.to_s.lchop("Reply ")).as_a
   end
 
@@ -151,6 +163,167 @@ ensure
 end
 
 describe Garnet::Editor::Agent::Sidebar do
+  it "keeps a full queue row readable along with all six references and the steering actions" do
+    sidebar do |driver, root|
+      driver.resize_panel(300_f32)
+      driver.send_message("hold")
+      driver.wait("reply")
+      6.times do |index|
+        path = File.join(root, "vessel-#{index}.cr")
+        File.write(path, "example")
+        driver.editor.open_code_file(path)
+        driver.click("file")
+      end
+      driver.send_message("Compare the vessels")
+      driver.frame.find(test_id: "agent:queued-attachment-0").size.should eq(6)
+      driver.bounds("queued-0").width.should be >= 65
+      driver.bounds("steer-0").width.should be > 45
+      driver.bounds("unqueue-0").width.should be > 48
+      driver.click("unqueue-0")
+      driver.click("stop")
+    end
+  end
+
+  it "keeps long draft names, insertion and removal on screen in the narrowest sidebar" do
+    sidebar(project: true) do |driver, root|
+      driver.resize_panel(300_f32)
+      name = "Workshop-Width-With-Wide-Words-In-The-Name.cr"
+      path = File.join(root, name)
+      File.write(path, "boat")
+      driver.editor.open_code_file(path)
+      driver.click("file")
+      remove = driver.bounds("remove")
+      prompt = driver.bounds("prompt")
+      (remove.x + remove.width).should be <= prompt.x + prompt.width
+      driver.node("insert-reference-1")[UI::Semantics].label.to_s.should contain("Insert")
+      driver.pointer_click(driver.node("insert-reference-1"))
+      driver.prompt.text.should eq("[#{name}](#1)")
+      driver.pointer_click(driver.node("remove"))
+      driver.click("file")
+      driver.node("insert-reference-2")
+      driver.send_message("Compare [old](#1) with [new](#2)")
+      driver.wait("new")
+      driver.editor.set_mode("scenes")
+      text = driver.frame.find(label: "Compare old with new").first[UI::RichCaption]
+      text.on_link.try(&.call("#1"))
+      driver.editor.mode.should eq("scenes")
+      text.on_link.try(&.call("#2"))
+      driver.editor.mode.should eq("code")
+    end
+  end
+
+  it "navigates a legacy selection only if the saved text has one exact match" do
+    sidebar do |driver, root|
+      uri = "garnet://workshop/Selection%20%C2%B7%20pilot.cr"
+      replay = Garnet::Editor::Agent::Replay.new
+      block = ACP::Protocol::SessionUpdateContent.new("text", "#{uri}\n<context ref=\"#{uri}\">\nwave\n</context>why?")
+      replay.receive(ACP::Protocol::SessionUpdateData.new("user_message_chunk", block))
+      links = Garnet::Editor::Agent::Links.new(driver.editor, replay.finish.first.references)
+      path = File.join(root, "pilot.cr")
+      File.write(path, "海 wave and wave")
+      links.open("#1")
+      driver.editor.mode.should eq("scenes")
+      File.write(path, "海 wave")
+      links.open("#1")
+      driver.editor.mode.should eq("code")
+      driver.editor.code_pane.active_buffer.try(&.selected_text).should eq("wave")
+    end
+  end
+
+  it "keeps reply links scoped to their turn and queued links separate from the draft" do
+    sidebar(project: true) do |driver, root|
+      editor = driver.editor
+      editor.select_node("boat")
+      driver.click("selection")
+      driver.send_message("cite the first attachment")
+      driver.wait("new")
+      editor.open_code_file(File.join(root, "pilot.cr"))
+      driver.click("file")
+      driver.send_message("cite the first attachment")
+      driver.wait("new")
+      editor.select_node(nil)
+      links = driver.frame.find(label: "Original selection")
+      links.size.should eq(2)
+      links.first[UI::RichCaption].on_link.try(&.call("#1"))
+      editor.mode.should eq("scenes")
+      editor.selection.should eq("boat")
+      links.last[UI::RichCaption].on_link.try(&.call("#1"))
+      editor.mode.should eq("code")
+      driver.send_message("hold")
+      driver.wait("reply")
+      driver.click("file")
+      driver.send_message("later")
+      editor.set_mode("scenes")
+      driver.prompt.replace_all("do not lose this")
+      driver.click("queued-attachment-0")
+      editor.mode.should eq("code")
+      driver.prompt.text.should eq("do not lose this")
+      driver.click("stop")
+    end
+  end
+
+  it "flows compact references below the prompt and lets a click return to the captured entity" do
+    sidebar(project: true) do |driver, _|
+      editor = driver.editor
+      editor.select_node("boat")
+      driver.click("selection")
+      driver.send_message("Tell me about this boat.")
+      driver.wait("new")
+      question = driver.frame.accessibility.find! { |item| item.label == "Tell me about this boat." }.bounds
+      chip = driver.bounds("attachment")
+      chip.y.should be >= question.y + question.height + 8
+      chip.width.should be < question.width - 35
+      editor.select_node(nil)
+      editor.set_mode("assets")
+      driver.pointer_click(driver.node("attachment"))
+      editor.mode.should eq("scenes")
+      editor.selection.should eq("boat")
+    end
+  end
+
+  it "keeps more than one attachment inline and inserts a reference at the caret" do
+    sidebar(project: true) do |driver, root|
+      driver.editor.select_node("boat")
+      driver.click("selection")
+      driver.editor.open_code_file(File.join(root, "pilot.cr")).should be_true
+      driver.click("file")
+      driver.frame.find(test_id: "agent:draft-attachment").size.should eq(2)
+      driver.prompt.replace_all("Compare ")
+      driver.click("insert-reference-1")
+      driver.prompt.text.should eq("Compare [Entity · Boat](#1)")
+      driver.click("send")
+      driver.wait("new")
+      chips = driver.frame.accessibility.select { |entry| entry.test_id == "agent:attachment" }
+      chips.size.should eq(2)
+      chips.first.bounds.y.should eq(chips.last.bounds.y)
+      driver.frame.find(label: "Compare Entity · Boat").first[UI::RichCaption].label.spans.last.style.link.should eq("#1")
+    end
+  end
+
+  it "restores an exact unsaved code selection and refuses changed contents at the same offsets" do
+    sidebar do |driver, root|
+      editor = driver.editor
+      editor.open_code_file(File.join(root, "pilot.cr"))
+      buffer = editor.code_pane.active_buffer || fail("No active file")
+      buffer.insert("海 ")
+      buffer.select(4, 8)
+      driver.click("selection")
+      driver.send_message("Meaning?")
+      driver.wait("new")
+      buffer.set_cursor(0)
+      editor.set_mode("scenes")
+      driver.click("attachment")
+      editor.mode.should eq("code")
+      buffer.selected_text.should eq("wave")
+      buffer.insert("boat")
+      editor.set_mode("scenes")
+      driver.click("attachment")
+      editor.mode.should eq("scenes")
+      buffer.selected_text.should be_nil
+      driver.node("reference-error")
+    end
+  end
+
   it "releases older idle Plan connections and keeps a live queued turn running" do
     sidebar(kind: "history", list: true) do |driver, root|
       driver.click("new")
@@ -876,7 +1049,7 @@ describe Garnet::Editor::Agent::Sidebar do
       driver.frame.find(test_id: "agent:file").should be_empty
       driver.prompt.replace_all("attachment blocks")
       driver.click("send")
-      driver.wait("reply")
+      driver.wait("new")
       blocks = JSON.parse(driver.node("reply")[UI::Semantics].label.to_s.lchop("Reply ")).as_a
       blocks[1]["type"].should eq("resource_link")
       blocks[1]["uri"].as_s.should end_with("/.garnet/profiles/harbor%20trip.gprof")

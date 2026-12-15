@@ -24,9 +24,9 @@ module Garnet::Editor::Agent
     # Separate instances let the user remove or promote one of two identical
     # prompts without affecting the other, even after a queue redraw.
     private class Draft
-      getter text : String, attachment : Attachment?
+      getter text : String, attachments : Attachments
 
-      def initialize(@text, @attachment)
+      def initialize(@text, @attachments)
       end
     end
 
@@ -46,7 +46,9 @@ module Garnet::Editor::Agent
     @shown_options : Options?
     @dispatching = false
     @focus_prompt = false
-    @attachment : Attachment?
+    @attachments = Attachments.new
+    @next_reference = 1
+    @link_warning : Entity?
     @attachment_row : Entity?
     @sources = {} of String => Array(AttachmentSource)
     @rendered_mode : String?
@@ -58,7 +60,7 @@ module Garnet::Editor::Agent
     @remember_turn = false
     @history = Deque(Message).new
     @prompt : String?
-    @sent : String?
+    @sent = [] of AttachmentLink
     @seen = 0_u64
     @request = 0_u64
     @part = 0
@@ -113,11 +115,11 @@ module Garnet::Editor::Agent
     end
 
     def empty? : Bool
-      !@saved && !@prompt && !@attachment && @queue.empty? && @input.buffer.text.blank?
+      !@saved && !@prompt && @attachments.empty? && @queue.empty? && @input.buffer.text.blank?
     end
 
     def title : String
-      @title || @input.buffer.text.presence.try { |text| preview(text) } || @attachment.try(&.name) || "New chat"
+      @title || @input.buffer.text.presence.try { |text| preview(text) } || @attachments.values.first?.try(&.name) || "New chat"
     end
 
     private def preview(text)
@@ -142,7 +144,8 @@ module Garnet::Editor::Agent
       return unless idle_plan?
       if (prompt = @prompt) && (session = @session)
         keep(Message.new(prompt, session.reply, @sent))
-        @prompt = @sent = nil
+        @prompt = nil
+        @sent = [] of AttachmentLink
       end
       close
     end
@@ -150,7 +153,7 @@ module Garnet::Editor::Agent
     def activity : String?
       return "Approval needed" if needs_review?
       return composer_status if @working || !@queue.empty?
-      return "Draft" if @attachment || !@input.buffer.text.blank?
+      return "Draft" unless @attachments.empty? && @input.buffer.text.blank?
       @last_status unless @last_status == "Ready"
     end
 
@@ -237,7 +240,14 @@ module Garnet::Editor::Agent
     end
 
     private def set_attachment(snapshot : Attachment) : Nil
-      @attachment = Session.checked_attachment(snapshot, Files.new(@root), @workspace.profile_session_path)
+      item = Session.checked_attachment(snapshot, Files.new(@root), @workspace.profile_session_path)
+      existing = @attachments.key_for?(item)
+      unless existing
+        items = @attachments.merge({@next_reference => item})
+        Session.check_limit(items)
+        @attachments = items
+        @next_reference += 1
+      end
       @focus_prompt = true
     end
 
@@ -267,18 +277,19 @@ module Garnet::Editor::Agent
       same = adapter == @adapter
       preferences = same ? @preferences : preferences_for(adapter)
       target = (@prompt || @saved) ? @sidebar.blank : self
-      target.prepare(mode, adapter, preferences, @input, @attachment, same ? plan : nil, connect)
+      target.prepare(mode, adapter, preferences, @input, @attachments, @next_reference, same ? plan : nil, connect)
       unless target.same?(self)
         @input = U::TextField.new("", @font, 14_f32, max_bytes: 65536, multiline: true)
-        @attachment = nil
+        @attachments = Attachments.new
+        @next_reference = 1
         @sidebar.open(target)
       end
     end
 
-    protected def prepare(mode, adapter, preferences, input, attachment, plan, connect) : Nil
+    protected def prepare(mode, adapter, preferences, input, attachments, next_reference, plan, connect) : Nil
       close
       @mode, @adapter, @preferences = mode, adapter, preferences
-      @input, @attachment, @last_plan = input, attachment, plan
+      @input, @attachments, @next_reference, @last_plan = input, attachments, next_reference, plan
       @focus_prompt = true
       if connect && adapter
         @session = replacement = Session.new(@workspace, adapter, @mode, preferences: connect)
@@ -296,13 +307,14 @@ module Garnet::Editor::Agent
       text = @input.buffer.text
       raise ArgumentError.new("Enter a message to send.") if text.blank?
       @pending_menu = nil
-      draft = Draft.new(text, @attachment)
+      draft = Draft.new(text, @attachments)
       if @working || !@queue.empty?
         @queue << draft
       else
         send_draft(draft)
       end
-      @attachment = nil
+      @attachments = Attachments.new
+      @next_reference = 1
       @input.buffer.replace_all("")
       @focus_prompt = true
     end
@@ -312,13 +324,13 @@ module Garnet::Editor::Agent
         message = Message.new(previous, session.reply, @sent)
       end
       session = start_session
-      session.submit(draft.text, draft.attachment)
+      session.submit(draft.text, draft.attachments)
       raise ArgumentError.new(session.error || "Could not start agent") if session.closed?
       keep(message) if message
       @prompt = draft.text
       @title ||= preview(draft.text)
       @remember_turn = true
-      @sent = draft.attachment.try(&.name)
+      @sent = links_for(draft.attachments)
     end
 
     private def keep(message : Message) : Nil
@@ -336,7 +348,7 @@ module Garnet::Editor::Agent
       return if @session.try(&.interrupting?)
       return unless @queue.includes?(draft)
       # Check a linked file before stopping useful work to send it.
-      draft.attachment.try { |item| Session.checked_attachment(item, Files.new(@root), @workspace.profile_session_path) }
+      draft.attachments.each_value { |item| Session.checked_attachment(item, Files.new(@root), @workspace.profile_session_path) }
       @queue.delete(draft)
       @queue.unshift(draft)
       if (session = @session) && session.busy?
@@ -507,12 +519,9 @@ module Garnet::Editor::Agent
 
     private def render_composer : Nil
       render_queue unless @queue.empty?
-      if item = @attachment
-        attachment = row
-        attachment << attachment_badge(item.name, "draft-attachment", draft: true)
-        attachment << button("remove", "Remove", variant: :quiet) { @attachment = nil }
-        @entity << attachment
-      end
+      @link_warning = warning = paragraph("This reference is no longer available.", :muted, id: "reference-error", size: 12_f32)
+      warning << U::Shown.new(false)
+      @entity << warning
       @attachment_row = buttons = row
       render_attachment_buttons(buttons)
       @entity << buttons
@@ -523,6 +532,7 @@ module Garnet::Editor::Agent
       field << U::RequestFocus.new if @focus_prompt
       @focus_prompt = false
       @entity << field
+      @entity << attachment_flow(links_for(@attachments), draft: true) unless @attachments.empty?
       @entity << agent_selectors
       actions = row
       actions << mode_selector
@@ -538,16 +548,13 @@ module Garnet::Editor::Agent
     end
 
     private def render_queue : Nil
-      height = {@queue.size, 2}.min * 32_f32
+      height = @queue.size == 1 && @queue.first.attachments.size <= 2 ? 32_f32 : 64_f32
       list = U::Widgets.scroll_view(L::Style.new(height: L::Length.points(height), gap: 4_f32,
         min_width: 0_f32, shrink: 0_f32))
       steering = @session.try(&.interrupting?)
       list[U::Scroll].position.offset = 1_000_000_f32 unless steering
       @queue.each_with_index do |draft, index|
         controls = row
-        if item = draft.attachment
-          controls << attachment_badge(item.name, "queued-attachment-#{index}", compact: true)
-        end
         preview = draft.text.strip.gsub(/\s+/, ' ')
         preview = "#{preview.each_grapheme.first(30).join.rstrip}…" if preview.size > 31
         summary = label(preview, :primary, 12_f32, grow: true)
@@ -556,6 +563,16 @@ module Garnet::Editor::Agent
         style = summary[U::Style]
         summary << style.with_layout(style.layout.with_height(18_f32))
         controls << summary
+        # On a narrow panel, three or more icons would crowd the prompt
+        # out of its row. Keep them together below it in the same scroller.
+        footer = draft.attachments.size > 2 ? row : nil
+        unless draft.attachments.empty?
+          refs = links_for(draft.attachments)
+          links = navigation(refs)
+          refs.each do |item|
+            (footer || controls) << attachment_badge(item, "queued-attachment-#{index}", links, compact: true)
+          end
+        end
         if steering && index == 0
           controls << label("Sending…", :muted, 12_f32)
         else
@@ -563,6 +580,7 @@ module Garnet::Editor::Agent
           controls << button("unqueue-#{index}", "Remove", variant: :quiet) { @queue.delete(draft) }
         end
         list << controls
+        list << footer if footer
       end
       @entity << list
     end
@@ -595,9 +613,9 @@ module Garnet::Editor::Agent
         view << paragraph("No ACP adapter found. Install agy, codex-acp or claude-agent-acp, or configure an executable in Settings. Sign in with the provider before using Workshop.")
       end
       @history.each do |message|
-        view << user_message(message.prompt, message.attachment) if message.attachment || !message.prompt.empty?
+        view << user_message(message.prompt, message.references) unless message.references.empty? && message.prompt.empty?
         unless message.reply.empty?
-          reply = Markdown.new(@workspace)
+          reply = Markdown.new(@workspace, links: navigation(message.references))
           reply.update(message.reply)
           view << reply.entity
         end
@@ -653,7 +671,7 @@ module Garnet::Editor::Agent
     private def render_reply(view : Entity, session : Session) : Nil
       session.events.last(6).each { |event| view << paragraph(event, :muted, size: 12_f32) }
       unless session.reply.empty?
-        reply = @reply_view ||= Markdown.new(@workspace, live: true)
+        reply = @reply_view ||= Markdown.new(@workspace, live: true, links: navigation(@sent))
         reply.update(session.reply)
         view << reply.entity
       end
@@ -665,15 +683,16 @@ module Garnet::Editor::Agent
       end
     end
 
-    private def user_message(text : String, attachment : String?) : Entity
+    private def user_message(text : String, references : Array(AttachmentLink)) : Entity
       card = section(card: true)
       card << paragraph("You", :primary, size: 12_f32)
-      card << attachment_badge(attachment, "attachment") if attachment
-      card << paragraph(text) unless text.empty?
+      card << prompt_text(text, references) unless text.empty?
+      card << attachment_flow(references) unless references.empty?
       card
     end
   end
 end
 
+require "./attachment_views"
 require "./review"
 require "./selectors"

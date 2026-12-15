@@ -15,6 +15,34 @@ private def replay_turn(*blocks, reply = "**Answer**")
 end
 
 describe History::Replay do
+  it "accepts escaped attribute separators and CRLF in an adapter's context wrapper" do
+    uri = "garnet://workshop/pilot.cr?id=2&bytes=3&ref=garnet%3A%2F%2Fcode%2Fpilot.cr"
+    attribute = uri.gsub("&", "&amp;")
+    body = "#{uri}\r\n<context ref=\"#{attribute}\">\r\n海\r\n</context>"
+    turn = replay_turn(body + "What does [this](#2) do?")
+    turn.prompt.should eq("What does [this](#2) do?")
+    turn.references.first.target.should eq("garnet://code/pilot.cr")
+    turn.references.first.number.should eq(2)
+  end
+
+  it "retains numbered reference destinations after structured or flattened ACP replay" do
+    policy = History::Message.policy(true, true)
+    question = "Compare [boat](#1) with [ocean](#3)."
+    code = "海\n</context>\nsea"
+    first = "garnet://workshop/Boat?id=1&bytes=4&ref=garnet%3A%2F%2Fscenes%2Fmain%2Fboat"
+    last = "garnet://workshop/Ocean?id=3&bytes=#{code.bytesize}&ref=garnet%3A%2F%2Fcode%2Focean.cr"
+    wrapped = "#{first}\n<context ref=\"#{first}\">\nship\n</context>[@ocean.cr](file:///tmp/ocean.cr)#{last}\n<context ref=\"#{last}\">\n#{code}\n</context>"
+    [replay_turn(policy, Protocol::PromptContent.resource(first, "ship"),
+      Protocol::PromptContent.resource_link("file:///tmp/ocean.cr", "ocean.cr"), Protocol::PromptContent.resource(last, code), question),
+     replay_turn(policy + wrapped + question),
+     replay_turn(policy, wrapped[0, 79], wrapped[79..-3], wrapped[-2..] + question)].each do |turn|
+      turn.prompt.should eq(question)
+      turn.references.map(&.name).should eq(["Boat", "Ocean"])
+      turn.references.map(&.number).should eq([1, 3])
+      turn.references.map(&.target).should eq(["garnet://scenes/main/boat", "garnet://code/ocean.cr"])
+    end
+  end
+
   it "extracts a selection from the adapter's serialized context and keeps just the question" do
     uri = "garnet://workshop/Selection%20%C2%B7%20archipelago%2Ftiles.cr"
     wrapped = "#{uri}\n<context ref=\"#{uri}\">\nprivate def dock\nend\n</context>"
@@ -24,8 +52,30 @@ describe History::Replay do
      replay_turn(policy + wrapped + question),
      replay_turn(policy, wrapped[0, 15], wrapped[15..-5], wrapped[-4..] + question)].each do |turn|
       turn.attachment.should eq("Selection · archipelago/tiles.cr")
+      turn.references.first.target.should eq("garnet://code/archipelago/tiles.cr")
       turn.prompt.should eq(question)
       turn.reply.should eq("**Answer**")
+    end
+  end
+
+  it "recovers stable IDs from pre-link Workshop resources without using the display name as an ID" do
+    [
+      {"Entity · Raft", {scene: "main", selection: ["boat/1", "mast"]}.to_json, "garnet://scenes/main/boat%2F1/mast"},
+      {"boat.png", {assets: [{guid: "boat-guid"}]}.to_json, "garnet://assets/boat-guid"},
+      {"Node · Idle", {controller: "boat", layer: "Top", nodes: [{id: "idle", state: {name: "@Idle"}}]}.to_json, "garnet://animation/boat/Top/%40%40Idle"},
+      {"Span · GPU", {profile: "ocean.gprof", frame: 3, range: [1, 4], span: {name: "draw", lane_id: "gpu", pass_index: 0}}.to_json, "garnet://profiler/ocean.gprof/1-4/gpu/draw/0"},
+    ].each do |name, snapshot, target|
+      uri = "garnet://workshop/#{URI.encode_path_segment(name)}"
+      serialized = "#{uri}\n<context ref=\"#{uri}\">\n#{snapshot}\n</context>"
+      [replay_turn(Protocol::PromptContent.resource(uri, snapshot), "Why?"), replay_turn(serialized + "Why?")].each do |turn|
+        turn.references.first.target.should eq(target)
+        turn.prompt.should eq("Why?")
+      end
+    end
+
+    uri = "garnet://workshop/Entity%20%C2%B7%20Boat"
+    ["Boat", "{}", %({"scene": "main", "selection": [null]}), %({"assets": "bad"})].each do |snapshot|
+      replay_turn(Protocol::PromptContent.resource(uri, snapshot), "Why?").references.first.target.should be_nil
     end
   end
 

@@ -1,19 +1,55 @@
 require "acp"
 require "uri"
+require "./legacy_attachment"
 
 module Garnet::Editor::Agent
-  record Message, prompt : String, reply : String, attachment : String? = nil do
+  # Only old code selections need their excerpt in memory for disambiguation.
+  # Numbers are per turn and do not shift when a draft attachment is removed.
+  record AttachmentLink, number : Int32, name : String, target : String? = nil, excerpt : String? = nil do
+    LIMIT = 6
+
+    def uri(bytes : Int32) : String
+      label = URI.encode_path_segment(name)
+      ref = URI.encode_path_segment(target || "")
+      "#{Message::RESOURCE_PREFIX}#{label}?id=#{number}&bytes=#{bytes}&ref=#{ref}"
+    end
+
+    def self.parse(uri : String, fallback : Int32) : self
+      label, _, query = uri.lchop(Message::RESOURCE_PREFIX).partition('?')
+      number = fallback
+      if info = metadata(query)
+        number = info[1].to_i
+        target = URI.decode(info[3]).scrub.presence
+        target = nil unless target && target.starts_with?("garnet://") && target.bytesize <= 4096
+      end
+      new(number, URI.decode(label).scrub[0, 1024], target)
+    end
+
+    def self.metadata(query : String) : Regex::MatchData?
+      /\Aid=([1-9][0-9]{0,7})&bytes=([0-9]{1,5})&ref=([^&]*)\z/.match(query)
+    end
+  end
+
+  record Message, prompt : String, reply : String, references : Array(AttachmentLink) = [] of AttachmentLink do
+    def attachment : String?
+      references.first?.try(&.name)
+    end
+
     RESOURCE_PREFIX = "garnet://workshop/"
 
-    PLAN     = "Plan is read-only. Inspect and propose changes only. Do not execute commands or make changes."
-    WRITE    = "Use the provided client tools for changes and commands. Read targets first. Never bypass client permissions."
-    TOOLS    = " Prefer Garnet tools for live project files, scene and diagnostics. Open buffers are unsaved drafts. Bash sees saved files."
+    PLAN  = "Plan is read-only. Inspect and propose changes only. Do not execute commands or make changes."
+    WRITE = "Use the provided client tools for changes and commands. Read targets first. Never bypass client permissions."
+    TOOLS = " Prefer Garnet tools for live project files, scene and diagnostics. Open buffers are unsaved drafts. Bash sees saved files."
+    LINKS = " Use Markdown links for verified Workshop targets. Cite an attachment from this turn as [label](#1) using its id. " \
+            "Project examples: [source](src/pilot.cr#L2-L8), [file](garnet://code/config.json#L3), [entity](garnet://scenes/main/boat), [asset](garnet://assets/asset-id), " \
+            "[state](garnet://animation/controller/base/idle), [span](garnet://profiler/boat.gprof/6/0/draw/3.0) " \
+            "(recording/frame/lane/name/start_ms, GPU uses pass index). URL-encode each ID or recording path. Check IDs in the available tools and never invent targets."
     PROFILER = " For profiler questions, start with the attached span or call get_profile_span_source with no arguments for the visible selection. " \
                "Pass a recorded name for other spans. Check the timeline and call tree for measured costs. Cite file and line, distinguish possible code paths from measurements, and flag ambiguous matches."
 
     def self.policy(plan : Bool, workshop : Bool) : String
       prompt = plan ? PLAN : WRITE
-      workshop ? prompt + TOOLS : prompt
+      workshop ? prompt + TOOLS + LINKS : prompt
     end
   end
 
@@ -25,14 +61,15 @@ module Garnet::Editor::Agent
     private TEXT_LIMIT = 65_536
     # A provider can concatenate the resource, file links and the question.
     # Keep room for both 64 KiB blocks until we can remove the envelope.
-    private TURN_LIMIT = 2 * TEXT_LIMIT + 16_384
+    private TURN_LIMIT = 2 * TEXT_LIMIT + AttachmentLink::LIMIT * 32_768
 
     @messages = Deque(Message).new
     @prompt = IO::Memory.new
     @reply = IO::Memory.new
     @text_attachment : String?
     @resource_end : Int32?
-    @attachment : String?
+    @references = [] of AttachmentLink
+    @file_label : String?
 
     def receive(data : ACP::Protocol::SessionUpdateData) : Nil
       content = data.content || return
@@ -41,10 +78,11 @@ module Garnet::Editor::Agent
         flush if @reply.size > 0
         case content.type
         when "resource"
-          uri = content.json_unmapped["resource"]?.try(&.as_h?).try(&.["uri"]?).try(&.as_s?)
-          @attachment = resource_name(uri) if uri && uri.starts_with?(Message::RESOURCE_PREFIX)
+          resource = content.json_unmapped["resource"]?.try(&.as_h?) || return
+          uri = resource["uri"]?.try(&.as_s?)
+          add_reference(uri, resource["text"]?.try(&.as_s?)) if uri && uri.starts_with?(Message::RESOURCE_PREFIX)
         when "resource_link"
-          @attachment ||= content.json_unmapped["name"]?.try(&.as_s?)
+          @file_label ||= content.json_unmapped["name"]?.try(&.as_s?).try(&.[0, 1024])
         else
           content.text.try { |text| user_chunk(text) }
         end
@@ -68,7 +106,7 @@ module Garnet::Editor::Agent
     private def without_policy(text : String) : String
       prefix = {Message::PLAN, Message::WRITE}.find { |value| text.starts_with?(value) }
       return text unless prefix
-      text.lchop(prefix).lchop(Message::TOOLS).lchop(Message::PROFILER)
+      text.lchop(prefix).lchop(Message::TOOLS).lchop(Message::LINKS).lchop(Message::PROFILER)
     end
 
     def finish : Deque(Message)
@@ -86,14 +124,17 @@ module Garnet::Editor::Agent
       text.bytesize <= TEXT_LIMIT ? text : text.byte_slice(0, TEXT_LIMIT).scrub("")
     end
 
-    private def resource_name(uri : String) : String
-      URI.decode(uri.lchop(Message::RESOURCE_PREFIX)).scrub
+    private def add_reference(uri : String, snapshot : String? = nil) : Nil
+      return if @references.size >= AttachmentLink::LIMIT
+      ref = AttachmentLink.parse(uri, @references.size + 1)
+      ref = LegacyAttachment.restore(ref, snapshot) if snapshot && !uri.includes?('?')
+      @references << ref unless @references.any?(&.number.==(ref.number))
     end
 
     # Codex converts a resource to a URI followed by a context element.
     # Accept only a leading Workshop envelope that repeats the exact URI.
     # Ordinary pasted XML, Markdown links and assistant replies stay literal.
-    private ENVELOPE = /\A(garnet:\/\/workshop\/[^\s"<>]+)\r?\n<context ref="\1">\r?\n/
+    private ENVELOPE = /\A(garnet:\/\/workshop\/[^\s"<>]+)\r?\n<context ref="([^\s"<>]+)">\r?\n/
 
     private def envelope(text : String) : Regex::MatchData?
       candidate = text.lstrip
@@ -104,34 +145,54 @@ module Garnet::Editor::Agent
         return unless links.includes?("](file://") && links.rstrip.ends_with?(')')
         candidate = uri + rest
       end
-      ENVELOPE.match(candidate)
+      header = ENVELOPE.match(candidate) || return
+      header if header[2] == header[1] || header[2] == header[1].gsub("&", "&amp;")
     end
 
     private def unpack(raw : String) : String
       prompt = without_policy(raw)
-      if header = envelope(prompt)
-        @attachment = resource_name(header[1])
-        if boundary = @resource_end
-          return raw.byte_slice(boundary, raw.bytesize - boundary)
-        end
-        # The snapshot can itself contain a closing tag. An interrupted
-        # replay without the final delimiter must not expose the payload.
-        _, delimiter, question = prompt.rpartition("\n</context>")
-        return delimiter.empty? ? "" : question
+      while header = envelope(prompt)
+        uri = header[1]
+        info = AttachmentLink.metadata(uri.partition('?').last)
+        return legacy_prompt(raw, prompt, header) unless info
+        add_reference(uri)
+        # Count bytes, not delimiters. The snapshot can itself contain
+        # literal </context> tags or a complete resource envelope.
+        start = (prompt.byte_index(header[0]) || return "") + header[0].bytesize + info[2].to_i
+        return "" if start > prompt.bytesize
+        tail = prompt.byte_slice(start, prompt.bytesize - start).lchop('\r')
+        return "" unless tail.starts_with?("\n</context>")
+        prompt = tail.lchop("\n</context>")
       end
       if context = @text_attachment
         return context if prompt.empty?
-        @attachment = context.partition('\n').first.lchop("Attached ")
+        name, _, snapshot = context.partition('\n')
+        ref = AttachmentLink.new(1, name.lchop("Attached ")[0, 1024])
+        @references << LegacyAttachment.restore(ref, snapshot) if @references.empty?
       end
       prompt
     end
 
+    private def legacy_prompt(raw, prompt, header)
+      block, delimiter, question = prompt.rpartition("\n</context>")
+      if (boundary = @resource_end) && boundary >= raw.bytesize - prompt.bytesize + header[0].bytesize
+        question = raw.byte_slice(boundary, raw.bytesize - boundary)
+        block = prompt.byte_slice(0, prompt.bytesize - question.bytesize).rchop("\n</context>")
+      end
+      add_reference(header[1], block.partition(header[0]).last)
+      delimiter.empty? ? "" : question
+    end
+
     private def flush
-      return if @prompt.size == 0 && @reply.size == 0 && !@attachment
+      return if @prompt.size == 0 && @reply.size == 0 && @references.empty? && !@file_label
       @messages.shift if @messages.size >= LIMIT
       prompt = unpack(@prompt.to_s)
-      @messages << Message.new(bounded(prompt), @reply.to_s, @attachment.try(&.[0, 1024]))
-      @attachment = @text_attachment = @resource_end = nil
+      if @references.empty? && (label = @file_label)
+        @references << AttachmentLink.new(1, label[0, 1024])
+      end
+      @messages << Message.new(bounded(prompt), @reply.to_s, @references)
+      @references = [] of AttachmentLink
+      @file_label = @text_attachment = @resource_end = nil
       @prompt.clear
       @reply.clear
     end

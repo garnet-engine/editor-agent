@@ -106,17 +106,17 @@ code uses the Code pane's syntax theme and language aliases. An unknown or
 missing language displays as plain code. Rendering never executes HTML or
 fetches remote images.
 
-Click a Crystal source citation in a paragraph, such as
-`[pilot.cr](src/pilot.cr#L12)`, to jump to that line in Code. Workshop
-accepts visible project files and local Garnet shard sources. External
-links stay in the chat.
+You and the agent can use [Workshop references](#workshop-references) in
+messages. Reply links work in paragraphs, lists and tables. Click a link in
+a table heading to follow it, or click the rest of that heading to sort.
+External links stay in the chat.
 
 ## Follow-up messages
 
 Press **Enter** to send a message or **Shift+Enter** to insert a line break.
 The message box stays open during a prompt, including Build approvals.
 While the agent works, **Enter** queues the message.
-**Queue** saves the message and its attachment together. Follow-ups run in
+**Queue** saves the message and its attachments together. Follow-ups run in
 order as each response finishes. You can keep typing, remove a queued item
 or switch Workshop views without changing what you queued.
 
@@ -177,15 +177,52 @@ request. An empty selection prompts you to select something in the current mode.
 | Animation | Selected state machine nodes, layer and transitions | Open `.animgraph.json` controller including unsaved edits | — |
 | Code | Selected text | Active buffer including unsaved edits | Active file |
 
-The named attachment stays with your draft when you switch Workshop modes.
-Choose **Remove** to discard it or attach something else to replace it.
-The paperclip identifies the attachment in the draft and queue. Sent and
-reopened messages show its name separately from your question. Workshop
-recognizes its embedded resources even when the adapter restores them as
-a URI and a context block. The snapshot stays out of the displayed message.
+Choose up to six attachments across modes, with up to 64 KiB of snapshot
+text in total. They stay with the draft when you switch modes. Attachments
+appear together below the message and wrap onto another row as needed.
+Click a paperclip to return to its source, **×** to remove it from a draft,
+or **#1** to insert a link to that attachment at the caret. Removing a
+reference leaves the other numbers unchanged.
+
+Sent and reopened messages show the attachment names separately from your
+question. Workshop recognizes its embedded resources even when the adapter
+restores them as a URI and a context block. The snapshot stays out of the
+displayed message.
 Linked files use ACP resource links. The snapshot is embedded when the agent
 supports it and sent as text otherwise. Linking the open profile in
 `.garnet` grants no additional file tool permissions.
+
+### Workshop references
+
+Use ordinary Markdown link syntax in a question or reply. For example,
+`Compare [the hull](#1) with [its controller](#3)` refers to the numbered
+attachments on that message. The agent receives the same IDs and instructions
+for citing them. A later turn can reuse those numbers independently.
+
+The agent can also link directly to things it finds in the current project.
+Use the actual IDs from the editor tools and URL-encode each identifier.
+
+| Example link | What opens |
+| --- | --- |
+| `[update](src/pilot.cr#L12-L18)` | Code with lines 12 through 18 selected |
+| `[config](garnet://code/config.json#L3)` | A project text file in Code |
+| `[boat](garnet://scenes/main/boat)` | The boat entity in the main scene |
+| `[sail](garnet://assets/sail)` | An asset by ID or GUID |
+| `[idle](garnet://animation/controller/base/idle)` | A controller, layer and state |
+| `[draw](garnet://profiler/sea.gprof/6/0/draw/3.0)` | The draw span starting at 3 ms on lane 0 in frame 6 |
+
+For a GPU sample use `gpu` as the lane and the pass index in place of the
+start time. A frame range such as `3-5` or `all` restores the corresponding
+scope. Encode a recording path as a single part, including any slashes.
+
+Navigation happens only on click and leaves the chat and draft open. Code
+citations also accept local Garnet shard sources such as
+`[render](renderer-metal/src/garnet-renderer-metal/renderer.cr#L12)`.
+Selection links check the
+original byte range against the current buffer, including unsaved edits.
+Old selections without offsets require a unique text match. Missing or
+ambiguous targets leave the editor in place. Snapshots with no recoverable
+destination, including a previous plan, appear as labels.
 
 ### Investigating a span
 
