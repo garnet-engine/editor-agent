@@ -184,6 +184,12 @@ Click a paperclip to return to its source, **×** to remove it from a draft,
 or **#1** to insert a link to that attachment at the caret. Removing a
 reference leaves the other numbers unchanged.
 
+If a scene selection alone exceeds 64 KiB, Workshop tries to fit it by
+omitting the largest component fields, such as terrain height data. The chip
+says **Summary**. Its link still selects the original entities, and the
+snapshot lists each omitted field and its size in `omitted_fields`. Other
+attachment types keep their full contents or report the size limit.
+
 Sent and reopened messages show the attachment names separately from your
 question. Workshop recognizes its embedded resources even when the adapter
 restores them as a URI and a context block. The snapshot stays out of the

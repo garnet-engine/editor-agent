@@ -20,6 +20,36 @@ module SessionFixture
 end
 
 describe A::Session do
+  it "keeps the entity link and small fields when terrain data would overwhelm the prompt" do
+    WorkshopFixture.open do |_, root|
+      files = A::Files.new(root)
+      target = "garnet://scenes/main/island"
+      text = {scene: "main", revision: 42, selection: ["island"], entities: [
+        {id: "island", name: "Island", components: {"garnet.transform3d" => {x: 17},
+                                                    "garnet.terrain3d" => {heights: "x" * 131305, atlas_asset: "beach"}}},
+      ]}.to_json
+      original = A::Attachment.new("Entity · Island", text, target: target)
+      summary = A::Session.checked_attachment(original, files, nil)
+      summary.name.should contain("Summary")
+      summary.target.should eq(target)
+      summary.text.bytesize.should be < 65536
+      data = JSON.parse(summary.text)
+      data["selection"].should eq(["island"])
+      data["revision"].should eq(42)
+      components = data["entities"][0]["components"]
+      components["garnet.transform3d"]["x"].should eq(17)
+      components["garnet.terrain3d"]["atlas_asset"].should eq("beach")
+      components["garnet.terrain3d"]["heights"]?.should be_nil
+      data["omitted_fields"][0]["entity"].should eq("island")
+      data["omitted_fields"][0]["component"].should eq("garnet.terrain3d")
+      data["omitted_fields"][0]["field"].should eq("heights")
+      A::Session.checked_attachment(summary, files, nil).should eq(summary)
+      expect_raises(ArgumentError, /64 KiB/) do
+        A::Session.checked_attachment(original.copy_with(target: "garnet://code/terrain.json"), files, nil)
+      end
+    end
+  end
+
   it "applies the snapshot byte limit across the entire turn and allows six references" do
     items = A::Attachments.new
     6.times { |i| items[i + 1] = A::Attachment.new("file #{i}", i.zero? ? "x" * 65_531 : "a") }

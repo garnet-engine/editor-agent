@@ -1,5 +1,6 @@
 require "./options"
 require "./replay"
+require "./scene_summary"
 require "./tools"
 
 module Garnet::Editor::Agent
@@ -10,8 +11,9 @@ module Garnet::Editor::Agent
   # All Workshop state (including visible output) lives on the editor thread.
   class Session
     alias P = ACP::Protocol
-    MAX_REPLY = 65536
-    private TRUNCATED = "\n[Response truncated]"
+    MAX_REPLY      =  65536
+    private SNAPSHOT_LIMIT = 65_536
+    private TRUNCATED      = "\n[Response truncated]"
 
     # ACP v1's prompt call blocks until the turn ends. Observe the completed
     # write so an interrupt during startup can never overtake the prompt.
@@ -88,7 +90,8 @@ module Garnet::Editor::Agent
     # Check at capture for immediate feedback and again at send in case a
     # link was replaced or its recording closed while composing the prompt.
     def self.checked_attachment(snapshot : Attachment, files : Files, profile : String?) : Attachment
-      raise ArgumentError.new("Select less than 64 KiB of text.") if snapshot.text.bytesize > 65536
+      snapshot = SceneSummary.fit(snapshot, SNAPSHOT_LIMIT)
+      raise ArgumentError.new("Select up to 64 KiB of text.") if snapshot.text.bytesize > SNAPSHOT_LIMIT
       snapshot.source_path.try { |path| files.path(path) }
       paths = snapshot.files.map { |path| files.attachment_path(path, profile) }
       snapshot.copy_with(files: paths)
@@ -101,14 +104,14 @@ module Garnet::Editor::Agent
     def submit(prompt : String, attachments : Attachments) : Nil
       raise ArgumentError.new("Enter a message") if prompt.blank?
       raise ArgumentError.new("Message too long") if prompt.bytesize > 65536
-      Session.check_limit(attachments)
       checked = attachments.transform_values { |item| Session.checked_attachment(item, @services.files, @workspace.profile_session_path) }
+      Session.check_limit(checked)
       start(prompt, checked)
     end
 
     def self.check_limit(attachments : Attachments) : Nil
       raise ArgumentError.new("Up to #{AttachmentLink::LIMIT} attachments per message.") if attachments.size > AttachmentLink::LIMIT
-      raise ArgumentError.new("Select up to 64 KiB of text in total.") if attachments.values.sum(&.text.bytesize) > 65536
+      raise ArgumentError.new("Select up to 64 KiB of text in total.") if attachments.values.sum(&.text.bytesize) > SNAPSHOT_LIMIT
     end
 
     # Connect without sending any prompt or project text.

@@ -169,11 +169,17 @@ describe Garnet::Editor::Agent::Sidebar do
       driver.send_message("hold")
       driver.wait("reply")
       6.times do |index|
-        path = File.join(root, "vessel-#{index}.cr")
+        path = File.join(root, "vessel-controller-#{index}.cr")
         File.write(path, "example")
         driver.editor.open_code_file(path)
         driver.click("file")
+        if index == 2
+          driver.frame.accessibility.count { |entry| entry.test_id == "agent:draft-attachment" }.should eq(3)
+        end
       end
+      driver.height = 560_f32
+      driver.node("insert-reference-6")
+      driver.bounds("send").height.should eq(28)
       driver.send_message("Compare the vessels")
       driver.frame.find(test_id: "agent:queued-attachment-0").size.should eq(6)
       driver.bounds("queued-0").width.should be >= 65

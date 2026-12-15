@@ -41,7 +41,9 @@ module Garnet::Editor::Agent
         end
       end
       return flow unless draft && refs.size > 2
-      view = U::Widgets.scroll_view(L::Style.new(max_height: 64, min_width: 0, shrink: 0))
+      # Use available space for wrapped rows, but keep the composer and
+      # actions accessible in short windows.
+      view = U::Widgets.scroll_view(L::Style.new(max_height: L::Length.percent(25), min_width: 0, shrink: 0))
       view[U::Scroll].position.offset = 1_000_000_f32
       view << flow
       view
