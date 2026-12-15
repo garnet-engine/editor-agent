@@ -179,6 +179,10 @@ request. An empty selection prompts you to select something in the current mode.
 
 The named attachment stays with your draft when you switch Workshop modes.
 Choose **Remove** to discard it or attach something else to replace it.
+The paperclip identifies the attachment in the draft and queue. Sent and
+reopened messages show its name separately from your question. Workshop
+recognizes its embedded resources even when the adapter restores them as
+a URI and a context block. The snapshot stays out of the displayed message.
 Linked files use ACP resource links. The snapshot is embedded when the agent
 supports it and sent as text otherwise. Linking the open profile in
 `.garnet` grants no additional file tool permissions.

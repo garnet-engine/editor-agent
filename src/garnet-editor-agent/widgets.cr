@@ -49,6 +49,42 @@ module Garnet::Editor::Agent
       holder
     end
 
+    private PAPERCLIP = begin
+      path = Garnet::Vector::Path.build do |pen|
+        pen.move_to(15, 7)
+        pen.line_to(8.6, 13.4)
+        pen.curve_to(4.4, 17.6, -2, 11.2, 2.2, 7)
+        pen.line_to(7.7, 1.5)
+        pen.curve_to(10.6, -1.4, 15.2, 3.2, 12.3, 6.1)
+        pen.line_to(6.5, 11.9)
+        pen.curve_to(5, 13.4, 2.6, 11, 4.1, 9.5)
+        pen.line_to(9.5, 4.1)
+      end
+      Garnet::Vector::Stroke.new(width: 1.4, cap: :round, join: :round).outline(path, 0.15)
+    end
+
+    # Only the name belongs in the visible and accessible transcript.
+    # Queue rows have room for the icon alongside the prompt and actions.
+    private def attachment_badge(name : String, id : String, *, draft = false, compact = false) : Entity
+      title = name.gsub(/[\s\p{Cc}]+/, ' ').strip.presence || "Snapshot"
+      icon = U::Widgets.panel(U::Style.new(layout: L::Style.new(width: 14, height: 14, shrink: 0)))
+      icon << U::Icon.new(PAPERCLIP, :primary)
+      badge = icon
+      unless compact
+        badge = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, align: :center,
+          min_width: 0, padding: 5, padding_left: 8, gap: 6, shrink: draft ? 1 : 0, grow: draft ? 1 : 0)))
+        badge << U::BoxStyle.new(fill: draft ? :background : :surface, radius: 5_f32, border: U::Border.new(1_f32, :border))
+        badge << icon
+        parts = title.each_grapheme.to_a
+        display = parts.size > 48 ? "#{parts.first(19).join}…#{parts.last(26).join}" : title
+        caption = label(display, :foreground, 12_f32, grow: true)
+        caption.delete(U::Semantics)
+        badge << caption
+      end
+      badge << U::Semantics.new(:status, "Attached #{title}", test_id: "agent:#{id}")
+      badge
+    end
+
     private def button(id : String, title : String, *, variant : Symbol = :regular, current = false, grow = false, &action : ->) : Entity
       control = U::Widgets.button(U::Label.new(title, @font, 13_f32, @workspace.view.theme.color(:foreground)),
         U::Style.new(layout: L::Style.new(height: L::Length.points(28_f32), padding: 5_f32,
