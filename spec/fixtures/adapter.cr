@@ -120,7 +120,9 @@ module AdapterFixture
     mcp(server, "initialize", {protocolVersion: "2025-06-18"})
     File.write("loaded", params["sessionId"].as_s)
     send_update({sessionUpdate: "user_message_chunk", content: {type: "text", text: "Use the provided client tools for changes and commands. Read targets first. Never bypass client permissions. Prefer Garnet tools for live project files, scene and diagnostics. Open buffers are unsaved drafts. Bash sees saved files."}})
-    send_update({sessionUpdate: "user_message_chunk", content: {type: "text", text: "Attached boat\nraw attachment text"}})
+    uri = "garnet://workshop/Entity%20%C2%B7%20Boat"
+    context = "#{uri}\n<context ref=\"#{uri}\">\n#{"raw attachment text" * 1000}\n</context>"
+    send_update({sessionUpdate: "user_message_chunk", content: {type: "text", text: context}})
     send_update({sessionUpdate: "user_message_chunk", content: {type: "text", text: "Check the "}})
     send_update({sessionUpdate: "user_message_chunk", content: {type: "text", text: "hull"}})
     send_update({sessionUpdate: "agent_message_chunk", content: {type: "text", text: "**Replay "}})

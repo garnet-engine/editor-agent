@@ -509,7 +509,7 @@ module Garnet::Editor::Agent
       render_queue unless @queue.empty?
       if item = @attachment
         attachment = row
-        attachment << label(item.name[0, 60], :primary, 12_f32, grow: true)
+        attachment << attachment_badge(item.name, "draft-attachment", draft: true)
         attachment << button("remove", "Remove", variant: :quiet) { @attachment = nil }
         @entity << attachment
       end
@@ -545,11 +545,13 @@ module Garnet::Editor::Agent
       list[U::Scroll].position.offset = 1_000_000_f32 unless steering
       @queue.each_with_index do |draft, index|
         controls = row
-        title = (item = draft.attachment) ? "#{item.name} · #{draft.text}" : draft.text
-        preview = title.strip.gsub(/\s+/, ' ')
+        if item = draft.attachment
+          controls << attachment_badge(item.name, "queued-attachment-#{index}", compact: true)
+        end
+        preview = draft.text.strip.gsub(/\s+/, ' ')
         preview = "#{preview.each_grapheme.first(30).join.rstrip}…" if preview.size > 31
         summary = label(preview, :primary, 12_f32, grow: true)
-        summary << U::Semantics.new(:status, title, test_id: "agent:queued-#{index}")
+        summary << U::Semantics.new(:status, draft.text, test_id: "agent:queued-#{index}")
         # Multi-line prompts must not push their actions outside the row.
         style = summary[U::Style]
         summary << style.with_layout(style.layout.with_height(18_f32))
@@ -593,7 +595,7 @@ module Garnet::Editor::Agent
         view << paragraph("No ACP adapter found. Install agy, codex-acp or claude-agent-acp, or configure an executable in Settings. Sign in with the provider before using Workshop.")
       end
       @history.each do |message|
-        view << user_message(message.prompt, message.attachment) unless message.prompt.empty?
+        view << user_message(message.prompt, message.attachment) if message.attachment || !message.prompt.empty?
         unless message.reply.empty?
           reply = Markdown.new(@workspace)
           reply.update(message.reply)
@@ -663,10 +665,11 @@ module Garnet::Editor::Agent
       end
     end
 
-    private def user_message(text : String, context : String?) : Entity
+    private def user_message(text : String, attachment : String?) : Entity
       card = section(card: true)
-      card << paragraph(context ? "You · #{context}" : "You", :primary, size: 12_f32)
-      card << paragraph(text)
+      card << paragraph("You", :primary, size: 12_f32)
+      card << attachment_badge(attachment, "attachment") if attachment
+      card << paragraph(text) unless text.empty?
       card
     end
   end

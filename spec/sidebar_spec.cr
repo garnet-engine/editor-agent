@@ -208,6 +208,8 @@ describe Garnet::Editor::Agent::Sidebar do
         replay = other.frame.find(label: "Replay complete").first
         replay[UI::RichCaption].label.spans.first.style.bold?.should be_true
         other.frame.find(label: "Check the hull").should_not be_empty
+        other.node("attachment")[UI::Semantics].label.should eq("Attached Entity · Boat")
+        other.frame.accessibility.map(&.label).join.should_not contain("garnet://workshop/")
         other.frame.accessibility.map(&.label).join.should_not contain("raw attachment text")
         other.frame.accessibility.map(&.label).join.should_not contain("Previous operation")
         other.frame.accessibility.map(&.label).join.should_not contain("Never bypass client permissions")
@@ -647,6 +649,8 @@ describe Garnet::Editor::Agent::Sidebar do
       buffer.select(0, 4)
       driver.click("selection")
       driver.send_message("inspect the code")
+      driver.node("queued-1")[UI::Semantics].label.should eq("inspect the code")
+      driver.node("queued-attachment-1")[UI::Semantics].label.should eq("Attached Selection · pilot.cr")
       buffer.insert("changed")
       driver.height = 560_f32
       driver.click("file")
@@ -1055,6 +1059,42 @@ describe Garnet::Editor::Agent::Sidebar do
       driver.click("send")
       driver.wait("reply")
       driver.node("reply")[UI::Semantics].label.to_s.should contain("bash=false wave")
+    end
+  end
+
+  it "keeps the end of a long pasted message above the reply at different sidebar widths" do
+    sidebar do |driver, _|
+      driver.send_message("A long line of profiling data " * 600 + "end of input")
+      driver.wait("new")
+      [1440_f32, 1000_f32, 1440_f32].each do |width|
+        driver.width = width
+        transcript = driver.node("chat").children.find! { |node| node[UI::Scroll]? }
+        transcript[UI::Scroll].position.offset = 1_000_000_f32
+        frame = driver.frame
+        tail = frame.accessibility.find { |node| node.label.try(&.ends_with?("end of input")) }
+        last = tail || fail("The last lines were outside the scrollable transcript")
+        reply = frame.accessibility.find! { |node| node.test_id == "agent:reply" }
+        (last.bounds.y + last.bounds.height).should be < reply.bounds.y
+      end
+    end
+  end
+
+  it "displays an attachment separately from the prompt in a draft, a sent message and history" do
+    sidebar do |driver, root|
+      driver.editor.set_mode("code")
+      buffer = driver.editor.code_pane.open_file(File.join(root, "pilot.cr")).as(Garnet::CodeEditor::CodeBuffer)
+      buffer.select(0, 4)
+      driver.click("selection")
+      driver.node("draft-attachment")[UI::Semantics].label.should eq("Attached Selection · pilot.cr")
+      driver.send_message("What does it do?")
+      driver.wait("new")
+      driver.frame.find(test_id: "agent:draft-attachment").should be_empty
+      driver.node("attachment")[UI::Semantics].label.should eq("Attached Selection · pilot.cr")
+      driver.frame.find(label: "What does it do?").size.should eq(1)
+      driver.send_message("thanks")
+      driver.wait("new")
+      driver.frame.find(test_id: "agent:attachment").size.should eq(1)
+      driver.frame.find(label: "You").size.should eq(2)
     end
   end
 

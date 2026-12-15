@@ -258,7 +258,7 @@ module Garnet::Editor::Agent
           blocks << P::PromptContent.resource_link(uri, File.basename(path))
         end
         if @embedded
-          uri = "garnet://workshop/#{URI.encode_path_segment(attachment.name)}"
+          uri = "#{Message::RESOURCE_PREFIX}#{URI.encode_path_segment(attachment.name)}"
           blocks << P::PromptContent.resource(uri, attachment.text, "text/plain")
         else
           blocks << P::PromptContent.text("Attached #{attachment.name}\n#{attachment.text}")
