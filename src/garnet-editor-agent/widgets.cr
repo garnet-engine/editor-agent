@@ -63,28 +63,6 @@ module Garnet::Editor::Agent
       Garnet::Vector::Stroke.new(width: 1.4, cap: :round, join: :round).outline(path, 0.15)
     end
 
-    # Only the name belongs in the visible and accessible transcript.
-    # Queue rows have room for the icon alongside the prompt and actions.
-    private def attachment_badge(name : String, id : String, *, draft = false, compact = false) : Entity
-      title = name.gsub(/[\s\p{Cc}]+/, ' ').strip.presence || "Snapshot"
-      icon = U::Widgets.panel(U::Style.new(layout: L::Style.new(width: 14, height: 14, shrink: 0)))
-      icon << U::Icon.new(PAPERCLIP, :primary)
-      badge = icon
-      unless compact
-        badge = U::Widgets.panel(U::Style.new(layout: L::Style.new(direction: :row, align: :center,
-          min_width: 0, padding: 5, padding_left: 8, gap: 6, shrink: draft ? 1 : 0, grow: draft ? 1 : 0)))
-        badge << U::BoxStyle.new(fill: draft ? :background : :surface, radius: 5_f32, border: U::Border.new(1_f32, :border))
-        badge << icon
-        parts = title.each_grapheme.to_a
-        display = parts.size > 48 ? "#{parts.first(19).join}…#{parts.last(26).join}" : title
-        caption = label(display, :foreground, 12_f32, grow: true)
-        caption.delete(U::Semantics)
-        badge << caption
-      end
-      badge << U::Semantics.new(:status, "Attached #{title}", test_id: "agent:#{id}")
-      badge
-    end
-
     private def button(id : String, title : String, *, variant : Symbol = :regular, current = false, grow = false, &action : ->) : Entity
       control = U::Widgets.button(U::Label.new(title, @font, 13_f32, @workspace.view.theme.color(:foreground)),
         U::Style.new(layout: L::Style.new(height: L::Length.points(28_f32), padding: 5_f32,

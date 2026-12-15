@@ -41,6 +41,11 @@ module AdapterFixture
 
   def self.respond(server, question, mode, count, blocks)
     return blocks.to_json if question == "attachment blocks"
+    if question == "cite the first attachment"
+      raise "missing link instructions" unless blocks.first["text"].as_s.includes?("[label](#1)")
+      raise "missing reference id" unless blocks[1]["resource"]["uri"].as_s.includes?("?id=1&")
+      return "\n\n[Original selection](#1)"
+    end
     if question == "markdown"
       return "\n\n## Timing\n\n**CPU** and `GPU`\n\n| Pass | Time |\n|---|---:|\n| water | 4 ms |\n\n```crystal\nclass Boat\nend\n```"
     end

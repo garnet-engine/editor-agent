@@ -20,6 +20,76 @@ module SessionFixture
 end
 
 describe A::Session do
+  it "keeps the entity link and small fields when terrain data would overwhelm the prompt" do
+    WorkshopFixture.open do |_, root|
+      files = A::Files.new(root)
+      target = "garnet://scenes/main/island"
+      text = {scene: "main", revision: 42, selection: ["island"], entities: [
+        {id: "island", name: "Island", components: {"garnet.transform3d" => {x: 17},
+                                                    "garnet.terrain3d" => {heights: "x" * 131305, atlas_asset: "beach"}}},
+      ]}.to_json
+      original = A::Attachment.new("Entity · Island", text, target: target)
+      summary = A::Session.checked_attachment(original, files, nil)
+      summary.name.should contain("Summary")
+      summary.target.should eq(target)
+      summary.text.bytesize.should be < 65536
+      data = JSON.parse(summary.text)
+      data["selection"].should eq(["island"])
+      data["revision"].should eq(42)
+      components = data["entities"][0]["components"]
+      components["garnet.transform3d"]["x"].should eq(17)
+      components["garnet.terrain3d"]["atlas_asset"].should eq("beach")
+      components["garnet.terrain3d"]["heights"]?.should be_nil
+      data["omitted_fields"][0]["entity"].should eq("island")
+      data["omitted_fields"][0]["component"].should eq("garnet.terrain3d")
+      data["omitted_fields"][0]["field"].should eq("heights")
+      A::Session.checked_attachment(summary, files, nil).should eq(summary)
+      expect_raises(ArgumentError, /64 KiB/) do
+        A::Session.checked_attachment(original.copy_with(target: "garnet://code/terrain.json"), files, nil)
+      end
+    end
+  end
+
+  it "applies the snapshot byte limit across the entire turn and allows six references" do
+    items = A::Attachments.new
+    6.times { |i| items[i + 1] = A::Attachment.new("file #{i}", i.zero? ? "x" * 65_531 : "a") }
+    A::Session.check_limit(items)
+    items[7] = A::Attachment.new("extra", "")
+    expect_raises(ArgumentError, /6 attachments/) { A::Session.check_limit(items) }
+    items.delete(7)
+    items[6] = A::Attachment.new("last", "海")
+    expect_raises(ArgumentError, /64 KiB/) { A::Session.check_limit(items) }
+  end
+
+  it "keeps reference numbers and the question across embedded and text-only adapters" do
+    WorkshopFixture.open do |editor, _|
+      ["regular", "text"].each do |kind|
+        session = A::Session.new(editor, SessionFixture.profile(kind), :plan)
+        session.submit("attachment blocks", {
+          1 => A::Attachment.new("Entity · Boat", "boat", target: "garnet://scenes/main/boat"),
+          3 => A::Attachment.new("pilot.cr", "海", target: "garnet://code/pilot.cr"),
+        })
+        SessionFixture.pump(session) { !session.busy? }
+        session.error.should be_nil
+        blocks = JSON.parse(session.reply.lchop("Reply ")).as_a
+        blocks.size.should eq(4)
+        blocks.first["text"].as_s.should contain("[label](#1)")
+        blocks.last["text"].should eq("attachment blocks")
+        replay = A::Replay.new
+        blocks.each do |block|
+          content = ACP::Protocol::SessionUpdateContent.from_json(block.to_json)
+          replay.receive(ACP::Protocol::SessionUpdateData.new("user_message_chunk", content))
+        end
+        turn = replay.finish.first
+        turn.references.map(&.number).should eq([1, 3])
+        turn.references.map(&.target).should eq(["garnet://scenes/main/boat", "garnet://code/pilot.cr"])
+        turn.prompt.should eq("attachment blocks")
+      ensure
+        session.try &.close
+      end
+    end
+  end
+
   it "continues a loaded conversation even when a legacy model preference differs" do
     WorkshopFixture.open do |editor, _|
       session = A::Session.new(editor, SessionFixture.profile("history"), :plan,
@@ -116,7 +186,15 @@ describe A::Session do
       blocks = JSON.parse(session.reply.lchop("Reply ")).as_a
       blocks.map(&.["type"].as_s).should eq(%w[text resource_link text text])
       blocks[1]["uri"].as_s.should end_with("/sprite.png")
-      blocks[2]["text"].should eq("Attached sprite.png\nsprite metadata")
+      text = blocks[2]["text"].as_s
+      text.should contain("sprite metadata")
+      replay = A::Replay.new
+      flattened = ACP::Protocol::SessionUpdateContent.new("text", text + blocks.last["text"].as_s)
+      replay.receive(ACP::Protocol::SessionUpdateData.new("user_message_chunk", flattened))
+      turn = replay.finish.first
+      turn.prompt.should eq("attachment blocks")
+      turn.attachment.should eq("sprite.png")
+      turn.references.first.target.should be_nil
     ensure
       session.try &.close
     end

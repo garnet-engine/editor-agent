@@ -1,5 +1,5 @@
 require "./widgets"
-require "./files"
+require "./links"
 require "./markdown_inline"
 
 module Garnet::Editor::Agent
@@ -24,12 +24,14 @@ module Garnet::Editor::Agent
     @parser = TreeSitter::Parser.new(TreeSitter::Language.markdown)
     @rendered = [] of Block
     @inline : MarkdownInline
+    @links : Links
     @font : T::FontFamily
     @source = ""
     @raw : String?
     @budget = MAX_COST
 
-    def initialize(@workspace : Workspace, *, @live = false)
+    def initialize(@workspace : Workspace, *, @live = false, links : Links? = nil)
+      @links = links || Links.new(@workspace)
       @font = @workspace.mode_context.font
       @inline = MarkdownInline.new(@workspace.view.theme.color(:primary))
       @entity = group(9)
@@ -165,40 +167,11 @@ module Garnet::Editor::Agent
       holder = row
       style = U::Style.new(layout: L::Style.new(grow: 1, basis: 0, min_width: 0), clip: true)
       if label.spans.any?(&.style.link)
-        holder << U::Widgets.rich_text(label, style) { |target| open_source(target) }
+        holder << U::Widgets.rich_text(label, style) { |target| @links.open(target) }
       else
         holder << U::Widgets.rich_text(label, style)
       end
       holder
-    end
-
-    # A click can navigate to a local Crystal citation. Never dispatch a
-    # provider-supplied URL to the system or grant the agent a file read.
-    private def open_source(target : String) : Nil
-      return if target.includes?("://") || target.tr("\\", "/").starts_with?("//")
-      return unless match = target.match(/\A([^?#]+\.cr)(?:(?:#L|:)([1-9][0-9]{0,8})(?:-L[1-9][0-9]{0,8})?)?\z/)
-      name = match[1]
-      return unless root = @workspace.mode_context.project_root
-      files = Files.new(root)
-      unless File.file?(files.path(name))
-        return unless shard = engine_source(name)
-        files = shard
-      end
-      # Validate size and UTF-8 with a separate Files instance, keeping the
-      # session's read-before-write stamps independent of UI navigation.
-      files.read(name)
-      @workspace.open_source(files.path(name), match[2]?.try(&.to_i))
-    rescue ArgumentError | File::Error
-      # A replayed source may have moved or no longer be accessible.
-    end
-
-    private def engine_source(name : String) : Files?
-      return unless match = name.match(/\A([a-z0-9][a-z0-9-]*)\/src\//)
-      return unless root = Profiler::SpanSources.engine_root
-      engine = Files.new(root)
-      manifest = engine.path("#{match[1]}/shard.yml")
-      return unless File.file?(manifest) && File.open(manifest, &.gets) == "name: garnet-#{match[1]}"
-      engine
     end
 
     private def heading(node) : Entity

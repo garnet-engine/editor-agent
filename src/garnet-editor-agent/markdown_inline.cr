@@ -24,6 +24,25 @@ module Garnet::Editor::Agent
       @spans
     end
 
+    # Preserve the user's literal code, whitespace and line breaks. Only
+    # top-level Markdown links in the prompt become interactive spans.
+    def prompt(text : String) : Array(T::RichSpan)
+      @source = text
+      @spans = [] of T::RichSpan
+      style = T::SpanStyle.new
+      cursor = 0
+      @parser.parse(text).root_node.each_named_child do |node|
+        next unless node.type == "inline_link"
+        write(text.byte_slice(cursor, node.start_byte - cursor), style)
+        link(node, style, 0)
+        cursor = node.end_byte
+      end
+      write(text.byte_slice(cursor, text.bytesize - cursor), style)
+      @spans
+    rescue TreeSitter::Error
+      [T::RichSpan.new(text)]
+    end
+
     private def children(node : Node, style : T::SpanStyle, depth : Int32) : Nil
       return write(node.slice(@source), style) if depth >= 24
       cursor = node.start_byte

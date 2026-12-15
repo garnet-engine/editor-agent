@@ -20,7 +20,7 @@ module Garnet::Editor::Agent
         values = cells(child)
         rows << CellRow.new(names.size) { |index| cell_label(values[index]? || "", alignments[index]?) }
       end
-      U::Widgets.data_table(rows, columns, @font)
+      U::Widgets.data_table(rows, columns, @font, on_link: ->(target : String) { @links.open(target) })
     end
 
     # The block grammar can omit empty interior cells. Split only recognized
