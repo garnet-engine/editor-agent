@@ -5,15 +5,17 @@ require "./replay"
 
 module Garnet::Editor::Agent
   # A separate, short-lived MCP server. Never hand the adapter the general
-  # editor token, command dispatcher or a way to change its own permissions.
+  # editor token, unrestricted command dispatcher or a way to change its own permissions.
   class Tools
     alias Args = Hash(String, JSON::Any)
     alias Reply = MCP::Reply
     alias Answer = Proc(Reply, Nil)
-    READS = %w[get_state get_scene get_schema find_nodes get_preview list_assets find_assets
+    READS = %w[get_mode_context list_commands render_material_preview get_state get_scene get_schema find_nodes get_preview list_assets find_assets
       get_asset list_documents get_document get_document_schema get_profile_summary get_profile_timeline
       get_profile_call_tree get_profile_gpu get_profile_span_source]
     EDITS = %w[apply_operations apply_document_operations]
+
+    ACTIONS = %w[run_command reveal_reference select control_animation compile_material]
 
     getter entries = [] of MCP::Tool
     @server : MCP::Server?
@@ -27,13 +29,15 @@ module Garnet::Editor::Agent
           register_read(tool)
         elsif writable && EDITS.includes?(tool.name)
           register_edit(tool)
+        elsif writable && ACTIONS.includes?(tool.name)
+          register_action(tool)
         end
       end
     end
 
     def start(*, http = true) : ACP::MCPServerConfig
       server = MCP::Server.new(@entries, server_name: "garnet-workshop",
-        instructions: "Use these project tools for live drafts and editor state. Read before editing. Open files remain unsaved. Pass the current revision for Workshop edits." + Message::PROFILER)
+        instructions: "Use these project tools for live drafts and editor state. Check get_mode_context for selections and list_commands for palette actions. Read before editing. Open files remain unsaved. Pass the current revision for Workshop edits." + Message::PROFILER)
       url = server.start
       @server = server
       return Stdio.config(url, server.token) unless http
@@ -149,7 +153,71 @@ module Garnet::Editor::Agent
         if profile && args.has_key?("path")
           raise ArgumentError.new("Only the currently open profile is available")
         end
-        tool.run.call(args, reply)
+        if tool.name == "list_commands"
+          tool.run.call(args, ->(result : Reply) do
+            if rows = result.structured.try(&.as_a?)
+              visible = rows.select { |row| available_command?(row["id"].as_s) }
+              reply.call(Reply.json(JSON::Any.new(visible)))
+            else
+              reply.call(result)
+            end
+          end)
+        else
+          tool.run.call(args, reply)
+        end
+      end
+    end
+
+    # The agent cannot drive its own sidebar or attach content to a prompt.
+    private def available_command?(id : String) : Bool
+      command = @workspace.commands[id]? || return false
+      !id.starts_with?("workspace.agent") && id != "workspace.command_palette" && command.category != "Agent"
+    end
+
+    private def action_target(name : String, args : Args)
+      case name
+      when "run_command"
+        id = args["id"].as_s
+        raise ArgumentError.new("Unavailable Workshop command") unless available_command?(id)
+        command = @workspace.commands[id]
+        raise ArgumentError.new("Command is disabled") unless command.enabled?
+        acting = command.mode || string(args, "mode", @workspace.mode)
+        {acting, "#{command.title} (#{id})", {id, acting}.to_json}
+      when "reveal_reference"
+        target = args["target"].as_s
+        match = /\Agarnet:\/\/([a-z][a-z0-9_-]*)\//.match(target) || raise ArgumentError.new("Invalid Workshop reference")
+        {match[1], "Follow Workshop reference", target}
+      else
+        acting = {"select" => "scenes", "control_animation" => "animation", "compile_material" => "materials"}[name]
+        {acting, name, args.to_json}
+      end
+    end
+
+    private def review_state(acting : String)
+      visible = @workspace.mode
+      context = @workspace.mode_snapshot(acting, selection: false)
+      scene = @workspace.mode_snapshot("scenes", selection: false)
+      {turn: @services.turn, scene_id: @workspace.document.object_id, scene: scene, target: context,
+       visible: @workspace.mode_snapshot(visible, selection: false)}
+    end
+
+    private def register_action(tool : MCP::Tool) : Nil
+      register(tool.name, tool.description, tool.input_schema) do |args, reply, _|
+        acting, title, scope = action_target(tool.name, args)
+        before = review_state(acting)
+        detail = "#{title} · #{acting}\n#{args.to_pretty_json}\nTarget: #{before[:target].to_json}"
+        summary = tool.name == "run_command" ? "This command in #{acting}" : "This exact Workshop request"
+        @services.permissions.request(Action.new(tool.name, detail, scope, summary)) do |answer|
+          safely(reply) do
+            if !answer.allowed?
+              reply.call(Reply.failure("Workshop action declined"))
+            elsif before != review_state(acting) || {acting, title, scope} != action_target(tool.name, args)
+              reply.call(Reply.failure("Workshop context changed during review. Read it again."))
+            else
+              tool.run.call(args, reply)
+            end
+          end
+        end
       end
     end
 

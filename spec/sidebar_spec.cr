@@ -1135,6 +1135,27 @@ describe Garnet::Editor::Agent::Sidebar do
     end
   end
 
+  it "sends UI widgets, graph nodes and shader text even when the tab stays on Materials" do
+    sidebar(project: true) do |driver, _|
+      editor = driver.editor
+      editor.reveal_reference("garnet://ui/hud/play").should be_true
+      driver.frame
+      widget = driver.send_attachment("selection")
+      JSON.parse(widget[1]["resource"]["text"].as_s)["id"].should eq("play")
+      editor.reveal_reference("garnet://materials/water/out").should be_true
+      driver.frame
+      graph = driver.send_attachment("selection")
+      JSON.parse(graph[1]["resource"]["text"].as_s)["nodes"][0]["id"].should eq("out")
+      editor.reveal_reference("garnet://materials/foam").should be_true
+      driver.frame
+      mode = editor.plugins.mode("materials").mode.as(Garnet::Editor::MaterialsMode)
+      buffer = mode.shader_code_pane.try(&.active_buffer) || fail "Missing shader editor"
+      buffer.select(8, 0)
+      shader = driver.send_attachment("selection")
+      shader[1]["resource"]["text"].as_s.should eq(buffer.text.byte_slice(0, 8))
+    end
+  end
+
   it "does not substitute a hidden scene selection for an empty code selection" do
     sidebar do |driver, root|
       driver.editor.select_node("boat")

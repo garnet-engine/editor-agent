@@ -15,6 +15,15 @@ private def replay_turn(*blocks, reply = "**Answer**")
 end
 
 describe History::Replay do
+  it "strips tab hints from new turns while preserving old Workshop history" do
+    policy = History::Message.policy(false, true, "materials")
+    policy.should contain("get_mode_context")
+    policy.should contain("Visible Workshop tab: materials.")
+    replay_turn(policy + "What node?").prompt.should eq("What node?")
+    legacy = History::Message::PLAN + History::Message::TOOLS + History::Message::LINKS
+    replay_turn(legacy + "What widget?").prompt.should eq("What widget?")
+  end
+
   it "accepts escaped attribute separators and CRLF in an adapter's context wrapper" do
     uri = "garnet://workshop/pilot.cr?id=2&bytes=3&ref=garnet%3A%2F%2Fcode%2Fpilot.cr"
     attribute = uri.gsub("&", "&amp;")
