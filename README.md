@@ -143,7 +143,7 @@ In Build, **Allow once** covers one operation. **Allow this session** lasts
 until the connection ends. **Always allow** applies to that project and
 adapter on subsequent connections. **Deny** rejects the operation. The review
 shows the scope. File grants cover the named file and destination (disk or
-draft), document grants cover the indicated document, and command grants
+draft), document grants cover the indicated document, and shell command grants
 require the same executable, arguments, working directory and supplied
 environment. An opaque adapter request permits a one-time decision only.
 Workshop selects only the adapter's one-time approval option. A provider
@@ -166,15 +166,20 @@ after a script or dependency changes. Use one-time grants for those commands.
 ## Attaching context
 
 The active Workshop mode supplies the attachment buttons and palette actions
-through `EditorMode#attachment_sources`. The agent captures context only on
-request. An empty selection prompts you to select something in the current mode.
+through `EditorMode#attachment_sources`. Each turn identifies the visible tab.
+The assistant can call `get_mode_context` to inspect the live selection even
+in Plan. Use **Attach Selection** to pin a snapshot before switching tabs.
+For background work, the assistant can pass a mode ID from `get_state` to
+`get_mode_context` and `list_commands` without changing your visible tab.
 
 | Workshop mode | Selection | File | Diagnostics |
 | --- | --- | --- | --- |
 | Scenes | Selected scene entities with their components | — | — |
 | Assets | Selected project files and asset metadata | — | — |
 | Profiler | Selected span or GPU pass, timing and matching source in the open recording | Open `.gprof` recording and timing overview | — |
-| Animation | Selected state machine nodes, layer and transitions | Open `.animgraph.json` controller including unsaved edits | — |
+| Animation | Controller nodes and transitions or selected timeline keys, markers and events | Current controller or clip draft | — |
+| UI Builder | Selected widgets in the screen or component being edited | Current screen or theme draft | — |
+| Materials & Shaders | Graph nodes and connected edges, or selected shader text | Current material, function, graph or shader draft | — |
 | Code | Selected text | Active buffer including unsaved edits | Active file |
 
 Choose up to six attachments across modes, with up to 64 KiB of snapshot
@@ -214,6 +219,8 @@ Use the actual IDs from the editor tools and URL-encode each identifier.
 | `[config](garnet://code/config.json#L3)` | A project text file in Code |
 | `[boat](garnet://scenes/main/boat)` | The boat entity in the main scene |
 | `[sail](garnet://assets/sail)` | An asset by ID or GUID |
+| `[play](garnet://ui/hud/play)` | A widget on a UI screen |
+| `[tint](garnet://materials/rock/tint)` | A material graph node |
 | `[idle](garnet://animation/controller/base/idle)` | A controller, layer and state |
 | `[draw](garnet://profiler/sea.gprof/6/0/draw/3.0)` | The draw span starting at 3 ms on lane 0 in frame 6 |
 
@@ -262,7 +269,20 @@ the paired GPU time before blaming the device.
   paths and cannot open arbitrary engine files. A separate loopback MCP
   endpoint uses a fresh in-memory credential. HTTP-capable agents use it
   directly. For other agents the editor executable relays stdio messages.
-  The general Workshop command runner and unrestricted MCP token are excluded.
+  The unrestricted Workshop MCP token stays private.
+- Plan can discover commands and render software material previews. Build
+  and YOLO add `run_command`, `reveal_reference`, scene `select`,
+  `control_animation` and `compile_material`. Build requests approval and
+  rejects a pending action if the visible tab or the target selection or
+  revision changes. Remembered palette grants cover the command ID and
+  acting tab, including future selections there. Other Workshop action
+  grants cover the exact request. The agent cannot invoke its own sidebar
+  commands or open the palette through this interface.
+- To edit a widget or graph, inspect `get_mode_context` and `get_document`,
+  check the kind's operations with `get_document_schema`, and submit
+  `apply_document_operations` with the current revision. A palette action
+  such as `materials.show_generated` can run while you stay in UI Builder.
+  Use `reveal_reference` to bring a particular item into view.
 - `write_file`, `edit_file` and ACP writes check the file and draft revision
   again after review. Changes to open files are single undoable edits. Use
   **Save** in Code to publish a draft. Closed files are written atomically to

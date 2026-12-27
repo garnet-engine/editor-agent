@@ -50,8 +50,7 @@ module Garnet::Editor::Agent
     @next_reference = 1
     @link_warning : Entity?
     @attachment_row : Entity?
-    @sources = {} of String => Array(AttachmentSource)
-    @rendered_mode : String?
+    @rendered_mode : Tuple(String, String?)?
     @last_plan : String?
     @notice : String?
     @heading : Entity?
@@ -158,7 +157,7 @@ module Garnet::Editor::Agent
     end
 
     def poll : Nil
-      refresh_attachment_row if @visible && @rendered_mode != @workspace.mode
+      refresh_attachment_row if @visible && @rendered_mode != attachment_key
       session = @session || return
       session.poll
       if history = session.take_history
@@ -212,14 +211,18 @@ module Garnet::Editor::Agent
       @session = nil
     end
 
-    private def sources : Array(AttachmentSource)
+    private def attachment_key
       id = @workspace.mode
-      @sources[id] ||= @workspace.plugins.mode(id).mode.attachment_sources
+      {id, @workspace.plugins.mode(id).mode.attachment_variant}
+    end
+
+    private def sources : Array(AttachmentSource)
+      @workspace.plugins.mode(@workspace.mode).mode.attachment_sources
     end
 
     # Leave the draft, transcript position and pending approvals intact.
     private def refresh_attachment_row : Nil
-      @rendered_mode = @workspace.mode
+      @rendered_mode = attachment_key
       buttons = @attachment_row || return
       render_attachment_buttons(buttons)
       return unless @notice
@@ -366,7 +369,7 @@ module Garnet::Editor::Agent
       @shown_options = session.try(&.options)
       @last_status = session.try(&.status)
       return @sidebar.background_changed unless @visible
-      @rendered_mode = @workspace.mode
+      @rendered_mode = attachment_key
       clear_menus
       # Reuse the field across streaming, approval and turn boundaries. This
       # preserves its caret, text composition and focus while the user types.
@@ -588,11 +591,12 @@ module Garnet::Editor::Agent
     private def render_attachment_buttons(buttons : Entity) : Nil
       buttons.children.to_a.each &.kill!
       plan = @last_plan unless @mode.plan?
-      visible = !sources.empty? || !!plan
+      available = sources
+      visible = !available.empty? || !!plan
       buttons << U::Shown.new(visible)
       return unless visible
       buttons << label("Attach", :muted, 12_f32, grow: true)
-      sources.each do |source|
+      available.each do |source|
         kind = source.kind
         buttons << button(kind.to_s.downcase, kind.to_s, variant: :quiet) { attach(kind) }
       end
